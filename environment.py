@@ -1,5 +1,6 @@
 import time
 import atexit
+import json
 import numpy as np
 import torch as th
 import os
@@ -109,6 +110,12 @@ class ReKepOGEnv:
         self.config = config
         self.verbose = verbose
         self.config['scene']['scene_file'] = scene_file
+        # Per-scene colour overrides (tools/make_claw_scene.py writes them under this top-level
+        # key; OmniGibson itself only reads 'objects_info' and 'state' and ignores it). Merged
+        # over the module-level APPEARANCE_OVERRIDES, which only names objects of the pen scene.
+        with open(scene_file) as f:
+            scene_overrides = json.load(f).get('appearance_overrides', {})
+        self.appearance_overrides = {**APPEARANCE_OVERRIDES, **scene_overrides}
         self.bounds_min = np.array(self.config['bounds_min'])
         self.bounds_max = np.array(self.config['bounds_max'])
         self.interpolate_pos_step_size = self.config['interpolate_pos_step_size']
@@ -260,17 +267,32 @@ class ReKepOGEnv:
         rather than assuming it applied.
         """
         black = lazy.pxr.Sdf.AssetPath(BLACK_TEXTURE)
-        for name, spec in APPEARANCE_OVERRIDES.items():
+        for name, spec in self.appearance_overrides.items():
             obj = self.og_env.scene.object_registry("name", name)
             if obj is None:
+                if name in APPEARANCE_OVERRIDES:  # pen-scene names: absent from other scenes
+                    continue
                 print(f"[environment.py] appearance {name}: NOT FOUND", flush=True)
                 continue
-            tint = spec['diffuse_tint']
+            tint = spec.get('diffuse_tint', (1.0, 1.0, 1.0))
             # VRayMaterialPrim.diffuse_tint's setter calls color.tolist(), so it needs a
             # tensor rather than a plain tuple
             tint_t = th.tensor(tint, dtype=th.float32)
+            # Optional replacement texture (path relative to this repo), e.g. assets/white.png so
+            # that a coloured model takes any tint: the tint multiplies the texture, so blue over
+            # a red texture would come out black.
+            texture = spec.get('diffuse_texture')
+            if texture:
+                texture = lazy.pxr.Sdf.AssetPath(
+                    os.path.join(os.path.dirname(os.path.abspath(__file__)), texture))
             applied = 0
             for material in obj.materials:
+                if texture:
+                    try:
+                        material.set_input(inp='diffuse_texture', val=texture)
+                    except Exception as e:
+                        print(f"[environment.py] appearance {name}: could not replace "
+                              f"diffuse_texture: {type(e).__name__}: {e}", flush=True)
                 material.diffuse_tint = tint_t
                 readback = material.diffuse_tint
                 if readback is not None and np.allclose(T.to_numpy(readback), tint, atol=1e-4):
@@ -288,7 +310,9 @@ class ReKepOGEnv:
                                   f"{inp}: {type(e).__name__}: {e}", flush=True)
             print(f"[environment.py] appearance {name}: tint {tint} applied to {applied}/"
                   f"{len(obj.materials)} materials"
-                  f"{', reflection blanked' if spec.get('matte') else ''}", flush=True)
+                  f"{', reflection blanked' if spec.get('matte') else ''}"
+                  f"{', texture ' + spec['diffuse_texture'] if spec.get('diffuse_texture') else ''}",
+                  flush=True)
 
     def _empty_action(self):
         """Zero action vector sized to the robot's actual action space.

@@ -1,0 +1,73 @@
+# Layouts for the claw-machine scenes (MM exercise II).
+#
+#   python tools/make_claw_scene.py                 # writes configs/og_scene_file_claw_<name>.json for every scene
+#   python tools/make_claw_scene.py --scene basic   # just one
+#
+# Each scene starts from configs/og_scene_file_pen_widowxai.json (room, real-size table, robot
+# placement that already works) with pen_1 / pencil_holder_1 removed and the objects below added.
+#
+# Frame: world metres. The WidowX AI base sits at (0.15, 0.0, 0.70) facing world -x, so the
+# workspace is x < 0.15 on the table. Keep every object within ~0.48 m (horizontal) of the base:
+# the pen task's objects sat at 0.45-0.47 m and were reachable; the arm's rated reach is 0.70 m,
+# but a top-down grasp at table height uses up much of that.
+#
+# z is not given: the object is dropped from just above the table top and allowed to settle
+# (tools/check_claw_scene.py reports where it actually came to rest).
+#
+# Models were picked from BEHAVIOR-1K by size (the jaws open to 8.5 cm, so the narrow side of
+# anything to be grasped must be well under that) and by the colour of their diffuse texture.
+#   bell_pepper ukkycp / ggurxn / ihctxa: the same 9 x 7 x 6.5 cm mesh in red / orange / yellow
+#   apple ymhxqk: red, 7 cm        lemon bmvxas: yellow, 9 x 6 x 6 cm
+#   storage_box aqdbdu: teal open box, 20 x 20 x 14 cm (the place target)
+
+table_top_z: 0.705   # measured: pen_1 (0.91 cm thick) rests with its centre at 0.7094
+drop_clearance: 0.01 # extra gap between the object's bottom and the table top at spawn
+
+# Where things can go (measured with tools/check_claw_scene.py on the first layout):
+#   - cam_0 (the VLM's view) looks straight down and covers roughly x -0.7..+0.2, y -0.38..+0.38;
+#     the table ends at x = -0.37.
+#   - After env.reset() the arm parks its gripper over x > -0.20, y < -0.13 and hides anything
+#     there from cam_0 (a red pepper at (-0.18, -0.26) was almost fully covered). Keep out.
+#   - Objects are laid out in a zigzag ~15 cm apart so the open jaws (8.5 cm) clear the neighbours.
+
+scenes:
+  basic:
+    description: >-
+      Two peppers that differ only in colour (red, yellow), plus a red apple and a yellow lemon
+      that share a colour with one pepper each but differ in shape. Target: the teal box.
+      (An orange pepper, bell_pepper/ggurxn, was dropped from the first layout: with five objects
+      there was no spacing left outside the arm's parking area.)
+    objects:
+      - {name: yellow_pepper, category: bell_pepper, model: ihctxa, xy: [-0.28, -0.10]}
+      - {name: red_apple,     category: apple,       model: ymhxqk, xy: [-0.28,  0.04]}
+      - {name: red_pepper,    category: bell_pepper, model: ukkycp, xy: [-0.15, -0.03]}
+      - {name: lemon,         category: lemon,       model: bmvxas, xy: [-0.15,  0.11]}
+      - {name: box,           category: storage_box, model: aqdbdu, xy: [-0.17,  0.29]}
+
+  tableware:
+    description: >-
+      Table setting / clearing: a small and a large white plate (told apart by size only), two
+      identical cups tinted red and blue (told apart by colour only), a mug (told apart from the
+      cups by shape) and a clear glass (by material). Target: the white tray.
+      One object is carried per trial, so the tray only has to hold the large plate.
+      The cups' colour comes from `tint`, which multiplies the texture (environment.py applies it).
+    objects:
+      - {name: large_plate, category: plate, model: tgrsui, xy: [-0.27, -0.10]}  # 18 cm, 2.7 cm tall
+      - {name: small_plate, category: plate, model: uumkbl, xy: [-0.30,  0.14]}  # 12 cm, 2.4 cm tall
+      # Shapes chosen from side views (tools/preview_models.py, 2026-11-24):
+      #   cups (red / blue): teacup/kccqwj, a shallow round cup with a handle that narrows towards
+      #     its foot, tinted red and blue (the model is white). Body 7.9 cm, 4.7 cm tall.
+      #   mug: mug/ppzttc, straight-sided with a closed-loop handle, olive with a printed pattern.
+      #     No pattern-free twin exists in the dataset (no other model has its size). Body 8.1 cm:
+      #     only 4 mm clear of the 8.5 cm jaw opening on each side together, so a grasp across the
+      #     body is tight; the rim or the handle are the alternatives.
+      #   Tried and dropped: mug/lgxhsc (its handle is a hook that never rejoins the body),
+      #     mug/kewbyf (tapers, does not read as a mug), coffee_cup/ckkwmj (silver outside, red
+      #     inside: read as a second red cup from cam_0), coffee_cup/fgizgn (nearly straight).
+      #   glass: water_glass/igyuko at 70% height (14.8 -> 10.4 cm). water_glass/uwtdng is a shorter
+      #     (7 cm) tapered tumbler if this is still too tall.
+      - {name: red_cup,     category: teacup, model: kccqwj, xy: [-0.14,  0.02], tint: [0.80, 0.08, 0.08]}
+      - {name: blue_cup,    category: teacup, model: kccqwj, xy: [-0.17,  0.20], tint: [0.10, 0.25, 0.80]}
+      - {name: mug,         category: mug,    model: ppzttc, xy: [-0.11, -0.09]}  # 8.1 cm body, 10.9 with handle
+      - {name: glass,       category: water_glass, model: igyuko, xy: [-0.30,  0.025], scale: [1.0, 1.0, 0.7]}  # 6 cm across, no texture (glass)
+      - {name: tray,        category: tray,  model: wbwmcs, xy: [-0.02,  0.22]}  # 19 x 27 cm, white

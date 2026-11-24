@@ -25,3 +25,11 @@ keypoint_proposals/
 #   python tools/import_widowxai.py --config assets/widowxai/widowxai_source_config.yaml
 assets/widowxai/meshes/collision/
 assets/widowxai/*_with_meta_links.urdf
+
+# secrets: put OPENAI_API_KEY in .env, never commit it
+.env
+.env.*
+
+# tools/check_claw_scene.py output: camera snapshots and logs, regenerable
+scene_checks/
+scene_check_*.log
