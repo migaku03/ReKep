@@ -33,6 +33,7 @@ def objective(opt_vars,
                 ik_solver,
                 initial_joint_pos,
                 reset_joint_pos,
+                collision_margin=0.20,
                 return_debug_dict=False):
 
     debug_dict = {}
@@ -52,7 +53,7 @@ def objective(opt_vars,
     cost = 0
     # collision cost
     if collision_points_centered is not None:
-        collision_cost = 0.5 * calculate_collision_cost(poses_homo[start_idx:end_idx], sdf_func, collision_points_centered, 0.20)
+        collision_cost = 0.5 * calculate_collision_cost(poses_homo[start_idx:end_idx], sdf_func, collision_points_centered, collision_margin)
         debug_dict['collision_cost'] = collision_cost
         cost += collision_cost
 
@@ -264,7 +265,11 @@ class PathSolver:
                     self.config['opt_interpolate_rot_step_size'],
                     self.ik_solver,
                     initial_joint_pos,
-                    self.reset_joint_pos)
+                    self.reset_joint_pos,
+                    # Gripper points closer than this to any scene surface are penalised along the
+                    # path. 0.20 m is ReKep's value (Fetch, large objects); a crowded tabletop of
+                    # small objects leaves no free space at that margin (main.py --path_collision_margin).
+                    self.config.get('collision_margin', 0.20))
 
         # ====================================
         # = solve optimization

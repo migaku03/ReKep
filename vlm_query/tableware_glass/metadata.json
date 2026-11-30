@@ -1,0 +1,36 @@
+{
+ "init_keypoint_positions": [
+  [
+   -0.27,
+   0.025,
+   0.8006
+  ],
+  [
+   -0.33,
+   0.025,
+   0.8006
+  ],
+  [
+   -0.035,
+   0.245,
+   0.697
+  ]
+ ],
+ "num_keypoints": 3,
+ "num_stages": 2,
+ "grasp_keypoints": [
+  0,
+  -1
+ ],
+ "release_keypoints": [
+  -1,
+  0
+ ],
+ "grasp_jaw_radial": true,
+ "outcome": {
+  "object": "glass",
+  "target": "tray"
+ },
+ "instruction": "put the glass on the tray",
+ "note": "hand-written (condition B), tools/make_tableware_programs.py"
+}

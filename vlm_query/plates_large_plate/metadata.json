@@ -1,0 +1,38 @@
+{
+ "init_keypoint_positions": [
+  [
+   -0.1815,
+   -0.12,
+   0.7239
+  ],
+  [
+   -0.3585,
+   -0.12,
+   0.7239
+  ],
+  [
+   -0.035,
+   0.245,
+   0.697
+  ]
+ ],
+ "num_keypoints": 3,
+ "num_stages": 3,
+ "grasp_keypoints": [
+  0,
+  -1,
+  -1
+ ],
+ "release_keypoints": [
+  -1,
+  -1,
+  0
+ ],
+ "grasp_jaw_radial": true,
+ "outcome": {
+  "object": "large_plate",
+  "target": "tray"
+ },
+ "instruction": "put the large plate on the tray",
+ "note": "hand-written (condition B), tools/make_claw_programs.py"
+}

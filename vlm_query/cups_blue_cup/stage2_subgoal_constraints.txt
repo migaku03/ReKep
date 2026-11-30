@@ -1,0 +1,8 @@
+def stage2_subgoal_constraint1(end_effector, keypoints):
+    """Lift the blue cup straight up: its centre (midpoint of rim keypoints 0 and 1) stays over where it stood."""
+    centre = (keypoints[0] + keypoints[1]) / 2
+    return np.linalg.norm(centre[:2] - np.array([-0.2700, 0.1900]))
+
+def stage2_subgoal_constraint2(end_effector, keypoints):
+    """The rim of the blue cup is at z = 0.8417 m, i.e. its bottom 4 cm above the top of the box."""
+    return abs(keypoints[0][2] - 0.8417)

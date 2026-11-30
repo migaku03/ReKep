@@ -26,6 +26,7 @@ def objective(opt_vars,
             reset_joint_pos,
             is_grasp_stage,
             grasp_obj_axis=None,
+            collision_margin=0.10,
             return_debug_dict=False):
 
     debug_dict = {}
@@ -36,7 +37,7 @@ def objective(opt_vars,
     cost = 0
     # collision cost
     if collision_points_centered is not None:
-        collision_cost = 0.8 * calculate_collision_cost(opt_pose_homo[None], sdf_func, collision_points_centered, 0.10)
+        collision_cost = 0.8 * calculate_collision_cost(opt_pose_homo[None], sdf_func, collision_points_centered, collision_margin)
         debug_dict['collision_cost'] = collision_cost
         cost += collision_cost
 
@@ -258,7 +259,9 @@ class SubgoalSolver:
                     initial_joint_pos,
                     self.reset_joint_pos,
                     is_grasp_stage,
-                    grasp_obj_axis)
+                    grasp_obj_axis,
+                    # as in path_solver; 0.10 m is ReKep's value (main.py --subgoal_collision_margin)
+                    self.config.get('collision_margin', 0.10))
 
         # ====================================
         # = solve optimization

@@ -1,0 +1,38 @@
+{
+ "init_keypoint_positions": [
+  [
+   -0.3,
+   0.0794,
+   0.7211
+  ],
+  [
+   -0.3,
+   0.2006,
+   0.7211
+  ],
+  [
+   -0.035,
+   0.245,
+   0.697
+  ]
+ ],
+ "num_keypoints": 3,
+ "num_stages": 3,
+ "grasp_keypoints": [
+  0,
+  -1,
+  -1
+ ],
+ "release_keypoints": [
+  -1,
+  -1,
+  0
+ ],
+ "grasp_jaw_radial": true,
+ "outcome": {
+  "object": "white_plate",
+  "target": "tray"
+ },
+ "instruction": "put the white plate on the tray",
+ "note": "hand-written (condition B), tools/make_claw_programs.py"
+}

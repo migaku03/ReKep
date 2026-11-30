@@ -222,19 +222,39 @@ class ReKepOGEnv:
         rng = np.random.default_rng(self.step_counter)
         seeds += [rng.uniform(lo, hi) for _ in range(6)]
         target_homo = T.convert_pose_quat2mat(target_pose_world)
-        best_ok, best_any = None, None
-        for seed in seeds:
+        best_ok, best_any, local = None, None, None
+        for i, seed in enumerate(seeds):
             r = self.exec_ik.solve(target_homo, position_tolerance=0.005, orientation_tolerance=0.05,
                                    orientation_weight=0.5, max_iterations=200, initial_joint_pos=seed)
             q = np.clip(np.asarray(r.cspace_position, dtype=float), lo, hi)
+            ori_err = max(float(getattr(r, f'{a}_axis_orientation_error', 0.0)) for a in 'xyz')
+            if i == 0:   # seeded from the current joints: the continuous branch
+                local = (float(r.position_error), ori_err, q)
             if r.success:
                 d = float(np.linalg.norm(q - q_cur))
                 if best_ok is None or d < best_ok[0]:
                     best_ok = (d, q)
-            ori_err = max(float(getattr(r, f'{a}_axis_orientation_error', 0.0)) for a in 'xyz')
             err = float(r.position_error) + 0.1 * ori_err
             if best_any is None or err < best_any[0]:
                 best_any = (err, q)
+        # Opt-in (env config `ik_max_joint_jump`, rad; main.py --ik_max_joint_jump): refuse to
+        # switch arm configuration between waypoints. When the nearest in-tolerance solution
+        # needs some joint to move further than this, the arm would swing through joint space
+        # to get there -- in the tableware runs (2026-11-24/30) that swing threw the carried cup
+        # up against the joint limits and knocked the tray off the table. Take the solution
+        # seeded from the current joints instead, if it is within LOCAL_POS_TOL of the target,
+        # and accept its error: the next waypoint or the re-plan corrects it.
+        max_jump = self.config.get('ik_max_joint_jump', None)
+        if max_jump is not None and local is not None:
+            chosen = best_ok[1] if best_ok is not None else best_any[1]
+            jump = float(np.max(np.abs(chosen - q_cur)))
+            LOCAL_POS_TOL = 0.02
+            if jump > max_jump and local[0] <= LOCAL_POS_TOL:
+                self._branch_switches_refused = getattr(self, '_branch_switches_refused', 0) + 1
+                print(f"[WP] branch switch refused: nearest solution moves a joint {jump:.2f} rad "
+                      f"(> {max_jump}); using the local one (pos err {local[0] * 100:.1f} cm, "
+                      f"ori err {local[1]:.3f})", flush=True)
+                return local[2], local[0] <= 0.005
         if best_ok is not None:
             return best_ok[1], True
         return best_any[1], False
@@ -573,6 +593,13 @@ class ReKepOGEnv:
         obj = self.robot._ag_obj_in_hand[arm]
         if max_gap is None or obj is None:
             return
+        # A rim pinch (main.py, program metadata grasp_jaw_radial) only puts the wall between the
+        # fingers, so the whole object's extent across the jaws says nothing about it: the first
+        # red-cup run was rejected at "9.6 cm" (its width including the handle) for a grasp on a
+        # wall a few millimetres thick. Set by main.py per program.
+        if getattr(self, 'rim_grasp', False):
+            print(f"[GRASP] {obj.name}: rim pinch, jaw-gap check skipped", flush=True)
+            return
         pts = self._object_surface_points(obj)
         if pts is None:
             return
@@ -582,7 +609,8 @@ class ReKepOGEnv:
         if width > max_gap:
             print(f"[GRASP] REJECTED {obj.name}: {width * 100:.1f} cm across the jaws > max jaw gap "
                   f"{max_gap * 100:.1f} cm -- not a physically possible grasp, releasing", flush=True)
-            self.robot.release_grasp_immediately()
+            # arm must be named: the default "default" is not a key of WidowXAI's AG dicts
+            self.robot.release_grasp_immediately(arm=arm)
         else:
             print(f"[GRASP] {obj.name}: {width * 100:.1f} cm across the jaws (max {max_gap * 100:.1f} cm) ok", flush=True)
 

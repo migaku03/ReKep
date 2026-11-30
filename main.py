@@ -26,8 +26,16 @@ from utils import (
 )
 
 class Main:
-    def __init__(self, scene_file, visualize=False, config_path="./configs/config.yaml"):
+    def __init__(self, scene_file, visualize=False, config_path="./configs/config.yaml",
+                 collision_margins=(None, None), ik_max_joint_jump=None):
         global_config = get_config(config_path=config_path)
+        # --ik_max_joint_jump: see environment.py _solve_joint_target
+        if ik_max_joint_jump is not None:
+            global_config['env']['ik_max_joint_jump'] = ik_max_joint_jump
+        # --path_collision_margin / --subgoal_collision_margin override the config for one run
+        for key, margin in zip(('path_solver', 'subgoal_solver'), collision_margins):
+            if margin is not None:
+                global_config[key]['collision_margin'] = margin
         self.config = global_config['main']
         self.bounds_min = np.array(self.config['bounds_min'])
         self.bounds_max = np.array(self.config['bounds_max'])
@@ -106,6 +114,8 @@ class Main:
         Call this after env.sleep(), so the pen has settled wherever it is going to settle.
         """
         scene = self.env.og_env.scene
+        if 'outcome' in self.program_info:
+            return self._report_place_outcome(self.program_info['outcome'])
         pen, holder = (scene.object_registry("name", n) for n in ('pen_1', 'pencil_holder_1'))
         if pen is None or holder is None:
             print(f"{bcolors.FAIL}[OUTCOME] cannot judge: pen_1 or pencil_holder_1 missing{bcolors.ENDC}", flush=True)
@@ -145,6 +155,37 @@ class Main:
         colour = bcolors.OKGREEN if ok else bcolors.FAIL
         print(f"{colour}[OUTCOME] {'SUCCESS' if ok else 'FAILURE'}{bcolors.ENDC}", flush=True)
 
+    def _report_place_outcome(self, spec):
+        """Claw-machine tasks: did spec['object'] end up resting on spec['target']?
+
+        Judged from the AABBs after env.sleep(): the object's horizontal centre is inside the
+        target's footprint, its bottom is no more than 3 cm above the target's top (resting on
+        it, not hanging in the air), and the gripper is no longer holding it.
+        """
+        scene = self.env.og_env.scene
+        obj, target = (scene.object_registry("name", n) for n in (spec['object'], spec['target']))
+        if obj is None or target is None:
+            print(f"{bcolors.FAIL}[OUTCOME] cannot judge: {spec} not found{bcolors.ENDC}", flush=True)
+            return
+        o_lo, o_hi = (T.to_numpy(v) for v in obj.aabb)
+        t_lo, t_hi = (T.to_numpy(v) for v in target.aabb)
+        o_xy = (o_lo[:2] + o_hi[:2]) / 2
+        t_xy = (t_lo[:2] + t_hi[:2]) / 2
+        centred = bool(np.all(o_xy >= t_lo[:2]) and np.all(o_xy <= t_hi[:2]))
+        resting = bool(o_lo[2] <= t_hi[2] + 0.03)
+        released = not self.env.is_grasping(obj)
+        print(f"[OUTCOME] {obj.name} aabb z=[{o_lo[2]:.4f}, {o_hi[2]:.4f}] xy_centre={np.round(o_xy, 4).tolist()}", flush=True)
+        print(f"[OUTCOME] {target.name} aabb z=[{t_lo[2]:.4f}, {t_hi[2]:.4f}] "
+              f"xy=[{t_lo[0]:.3f},{t_lo[1]:.3f}]-[{t_hi[0]:.3f},{t_hi[1]:.3f}]", flush=True)
+        print(f"[OUTCOME]   horizontal miss from {target.name} centre: "
+              f"{np.linalg.norm(o_xy - t_xy) * 100:.2f} cm", flush=True)
+        print(f"[OUTCOME]   centred  (xy centre inside {target.name} footprint): {centred}", flush=True)
+        print(f"[OUTCOME]   resting  (bottom {o_lo[2]:.4f} <= top {t_hi[2]:.4f} + 0.03): {resting}", flush=True)
+        print(f"[OUTCOME]   released (not in the gripper): {released}", flush=True)
+        ok = centred and resting and released
+        colour = bcolors.OKGREEN if ok else bcolors.FAIL
+        print(f"{colour}[OUTCOME] {'SUCCESS' if ok else 'FAILURE'}{bcolors.ENDC}", flush=True)
+
     def _release_goal_met(self):
         """Opt-in (config main.check_goal_before_release): only let go once this stage's subgoal
         constraints actually hold at the measured keypoints.
@@ -179,6 +220,7 @@ class Main:
         with open(os.path.join(rekep_program_dir, 'metadata.json'), 'r') as f:
             self.program_info = json.load(f)
         self.applied_disturbance = {stage: False for stage in range(1, self.program_info['num_stages'] + 1)}
+        self.env.rim_grasp = bool(self.program_info.get('grasp_jaw_radial', False))
         # register keypoints to be tracked
         self.env.register_keypoints(self.program_info['init_keypoint_positions'])
         # load constraints
@@ -289,6 +331,22 @@ class Main:
             grasp_obj_axis = self.env.get_object_long_axis(grasp_obj)
             print(f"[GRASP AXIS] {grasp_obj.name} long axis = "
                   f"{None if grasp_obj_axis is None else np.round(grasp_obj_axis, 3).tolist()}", flush=True)
+        # opt-in per program (metadata "grasp_jaw_radial": true): pinch the rim of a round object
+        # (plate, cup, glass) with one finger on each side of the wall. That needs the jaws to
+        # close along the radius at the grasp point, i.e. across the rim's tangent -- so hand the
+        # tangent to the same grasp_perp_cost the long-axis grasp uses.
+        if self.is_grasp_stage and grasp_obj_axis is None and self.program_info.get('grasp_jaw_radial', False):
+            kp_idx = self.program_info['grasp_keypoints'][self.stage - 1]
+            grasp_obj = self.env.get_object_by_keypoint(kp_idx)
+            lo, hi = (T.to_numpy(v) for v in grasp_obj.aabb)
+            radial = self.keypoints[kp_idx + 1] - (lo + hi) / 2  # keypoints[0] is the eef
+            radial[2] = 0.0
+            if np.linalg.norm(radial) > 1e-3:
+                radial /= np.linalg.norm(radial)
+                grasp_obj_axis = np.cross([0.0, 0.0, 1.0], radial)
+            print(f"[GRASP AXIS] {grasp_obj.name} rim grasp: radial={np.round(radial, 3).tolist()} "
+                  f"tangent={None if grasp_obj_axis is None else np.round(grasp_obj_axis, 3).tolist()}",
+                  flush=True)
         subgoal_pose, debug_dict = self.subgoal_solver.solve(self.curr_ee_pose,
                                                             self.keypoints,
                                                             self.keypoint_movable_mask,
@@ -452,6 +510,15 @@ if __name__ == "__main__":
                              'result in chapters 1-20 was measured on; ./configs/config_widowxai.yaml '
                              'swaps in the WidowX AI. Kept as a flag rather than an edit so both '
                              'robots can be run from the same checkout without touching the baseline')
+    parser.add_argument('--path_collision_margin', type=float, default=None,
+                        help='metres; gripper points nearer than this to the scene are penalised '
+                             'along the path (default: config, else ReKep\'s 0.20)')
+    parser.add_argument('--subgoal_collision_margin', type=float, default=None,
+                        help='metres; the same at the subgoal pose (default: config, else 0.10)')
+    parser.add_argument('--ik_max_joint_jump', type=float, default=None,
+                        help='rad; with joint-space execution, do not switch arm configuration '
+                             'between waypoints when that would move a joint further than this '
+                             '(default: off)')
     args = parser.parse_args()
 
     if args.apply_disturbance:
@@ -561,11 +628,32 @@ if __name__ == "__main__":
             'instruction': 'reorient the white pen and drop it upright into the black pen holder',
             'rekep_program_dir': './vlm_query/pen_widowxai',
             },
+        # Claw-machine scenes (configs/claw_scenes.yaml). The instruction is per trial, so pass
+        # --program_dir for a hand-written program (vlm_query/tableware_<object>, written by
+        # tools/make_tableware_programs.py) or let the VLM generate one from the instruction.
+        'tableware': {
+            'scene_file': './configs/og_scene_file_claw_tableware.json',
+            'instruction': 'put the red cup on the tray',
+            'rekep_program_dir': './vlm_query/tableware_red_cup',
+            },
+        # tableware split in two (configs/claw_scenes.yaml); programs from tools/make_claw_programs.py
+        'cups': {
+            'scene_file': './configs/og_scene_file_claw_cups.json',
+            'instruction': 'put the red cup in the box',
+            'rekep_program_dir': './vlm_query/cups_red_cup',
+            },
+        'plates': {
+            'scene_file': './configs/og_scene_file_claw_plates.json',
+            'instruction': 'put the black plate on the tray',
+            'rekep_program_dir': './vlm_query/plates_black_plate',
+            },
     }
     task = task_list[args.task]
     scene_file = task['scene_file']
     instruction = task['instruction']
-    main = Main(scene_file, visualize=args.visualize, config_path=args.config)
+    main = Main(scene_file, visualize=args.visualize, config_path=args.config,
+                collision_margins=(args.path_collision_margin, args.subgoal_collision_margin),
+                ik_max_joint_jump=args.ik_max_joint_jump)
     main.perform_task(instruction,
                     rekep_program_dir=(args.program_dir or task['rekep_program_dir']) if args.use_cached_query else None,
                     disturbance_seq=task.get('disturbance_seq', None) if args.apply_disturbance else None)

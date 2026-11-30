@@ -67,7 +67,37 @@ scenes:
       #   glass: water_glass/igyuko at 70% height (14.8 -> 10.4 cm). water_glass/uwtdng is a shorter
       #     (7 cm) tapered tumbler if this is still too tall.
       - {name: red_cup,     category: teacup, model: kccqwj, xy: [-0.14,  0.02], tint: [0.80, 0.08, 0.08]}
-      - {name: blue_cup,    category: teacup, model: kccqwj, xy: [-0.17,  0.20], tint: [0.10, 0.25, 0.80]}
+      - {name: blue_cup,    category: teacup, model: kccqwj, xy: [-0.26, 0.25], tint: [0.10, 0.25, 0.80]}
       - {name: mug,         category: mug,    model: ppzttc, xy: [-0.11, -0.09]}  # 8.1 cm body, 10.9 with handle
       - {name: glass,       category: water_glass, model: igyuko, xy: [-0.30,  0.025], scale: [1.0, 1.0, 0.7]}  # 6 cm across, no texture (glass)
-      - {name: tray,        category: tray,  model: wbwmcs, xy: [-0.02,  0.22]}  # 19 x 27 cm, white
+      # tray/wbwmcs (19 x 27 cm, white) was first: inside its walls it is narrower than the 18 cm
+      # plate, so the plate could not lie flat in it. zsddtq is 26.7 cm square, light gray.
+      - {name: tray,        category: tray,  model: zsddtq, xy: [-0.035, 0.245]}
+
+  # tableware split in two (2026-11-30): the six-object layout left 11-15 cm between objects, and
+  # runs failed on knocked-over neighbours and on the large plate's low rim. Each half keeps one
+  # kind of contrast and gets more room.
+  cups:
+    description: >-
+      Claw-machine version of the table setting: pick one cup and drop it into the box from above.
+      Two identical cups tinted red and blue (colour only), a mug (shape) and a clear glass
+      (material). Target: a low white box, so the object only has to be released over its opening.
+    objects:
+      - {name: red_cup,  category: teacup, model: kccqwj, xy: [-0.10, -0.05], tint: [0.80, 0.08, 0.08]}
+      - {name: blue_cup, category: teacup, model: kccqwj, xy: [-0.27,  0.19], tint: [0.10, 0.25, 0.80]}
+      - {name: mug,      category: mug,    model: ppzttc, xy: [-0.30,  0.00]}
+      - {name: glass,    category: water_glass, model: igyuko, xy: [-0.27, -0.20], scale: [1.0, 1.0, 0.7]}
+      # storage_box/bwbpvg: white marble-look open box, 24 x 25 cm, 6 cm walls -- the lowest and
+      # widest of the containers previewed (scene_checks/containers_*.png, 2026-11-30).
+      - {name: box,      category: storage_box, model: bwbpvg, xy: [-0.035, 0.245]}
+
+  plates:
+    description: >-
+      Two small plates that differ only in colour (white, black) and a large white plate (size).
+      Target: the tray. The black plate is the small plate's model with its texture swapped for
+      plain white and tinted near-black.
+    objects:
+      - {name: large_plate, category: plate, model: tgrsui, xy: [-0.27, -0.12]}
+      - {name: white_plate, category: plate, model: uumkbl, xy: [-0.30,  0.14]}
+      - {name: black_plate, category: plate, model: uumkbl, xy: [-0.10,  0.00], texture: white, tint: [0.06, 0.06, 0.06]}
+      - {name: tray,        category: tray,  model: zsddtq, xy: [-0.035, 0.245]}

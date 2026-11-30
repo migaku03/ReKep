@@ -1,0 +1,8 @@
+def stage3_subgoal_constraint1(end_effector, keypoints):
+    """The centre of the black plate (midpoint of rim keypoints 0 and 1) is over the centre of the tray (keypoint 2)."""
+    centre = (keypoints[0] + keypoints[1]) / 2
+    return np.linalg.norm(centre[:2] - keypoints[2][:2])
+
+def stage3_subgoal_constraint2(end_effector, keypoints):
+    """The rim of the black plate is at z = 0.7667 m, i.e. its bottom 2 cm above the top of the tray; it is dropped from there."""
+    return abs(keypoints[0][2] - 0.7667)
