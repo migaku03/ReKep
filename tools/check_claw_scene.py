@@ -66,7 +66,7 @@ def main():
     after = snapshot()
 
     print(f"\n{'object':14s} {'category':12s} {'pos (x, y, z)':26s} {'size (cm)':16s} "
-          f"{'reach':>6s} {'drift':>7s}  notes")
+          f"{'reach':>6s} {'drift':>7s} {'mass kg':>8s}  notes")
     problems = 0
     for o in objs:
         lo, hi = to_np(o.aabb[0]), to_np(o.aabb[1])
@@ -85,7 +85,7 @@ def main():
         problems += bool(notes)
         size = "x".join(f"{d * 100:.1f}" for d in hi - lo)
         print(f"{o.name:14s} {o.category:12s} {str(np.round(pos, 3).tolist()):26s} {size:16s} "
-              f"{reach:6.3f} {drift:7.4f}  {'; '.join(notes) or 'ok'}")
+              f"{reach:6.3f} {drift:7.4f} {float(o.mass):8.3f}  {'; '.join(notes) or 'ok'}")
 
     os.makedirs(args.out, exist_ok=True)
     stem = os.path.splitext(os.path.basename(args.scene_file))[0]

@@ -184,6 +184,10 @@ class ReKepOGEnv:
         """
         self.joint_space_execution = bool(self.config.get('joint_space_execution', False))
         self._q_cmd = None
+        # main.py --rekep_paper: the paper's execution scheme on top of this (see _execute_paper)
+        self.paper_execution = bool(self.config.get('paper_execution'))
+        if self.paper_execution and not self.joint_space_execution:
+            raise ValueError("paper_execution needs joint_space_execution (a JointController arm)")
         if not self.joint_space_execution:
             return
         from ik_solver import IKSolver
@@ -860,6 +864,12 @@ class ReKepOGEnv:
                 print(f'{bcolors.WARNING}[environment.py | {get_clock_time()}] Target position is out of bounds, clipping to workspace bounds{bcolors.ENDC}')
                 target_pose[:3] = np.clip(target_pose[:3], self.bounds_min, self.bounds_max)
 
+            if getattr(self, 'paper_execution', False):
+                self._execute_paper(target_pose, pos_threshold, rot_threshold,
+                                    max_steps=20 if not precise else 120)
+                self._apply_gripper_action(gripper_action)
+                return self.compute_target_delta_ee(target_pose)
+
             # ======================================
             # = interpolation
             # ======================================
@@ -894,17 +904,88 @@ class ReKepOGEnv:
             # ======================================
             # = apply gripper action
             # ======================================
-            if gripper_action == self.get_gripper_open_action():
-                self.open_gripper()
-            elif gripper_action == self.get_gripper_close_action():
-                self.close_gripper()
-            elif gripper_action == self.get_gripper_null_action():
-                pass
-            else:
-                raise ValueError(f"Invalid gripper action: {gripper_action}")
-            
+            self._apply_gripper_action(gripper_action)
             return pos_error, rot_error
-    
+
+    def _apply_gripper_action(self, gripper_action):
+        if gripper_action == self.get_gripper_open_action():
+            self.open_gripper()
+        elif gripper_action == self.get_gripper_close_action():
+            self.close_gripper()
+        elif gripper_action == self.get_gripper_null_action():
+            pass
+        else:
+            raise ValueError(f"Invalid gripper action: {gripper_action}")
+
+    def _execute_paper(self, target_pose, pos_threshold, rot_threshold, max_steps):
+        """Execute one target pose the way the paper's real system does (arXiv:2409.01652v2
+        Appendix A.2): linearly interpolate from the current pose with a step of 5 mm / 1 degree,
+        and for each interpolated pose "calculate inverse kinematics to obtain the target joint
+        positions based on current joint positions", sent to a joint position controller at the
+        fixed control rate (one interpolated pose per 20 Hz step). Opt-in: env config
+        `paper_execution` (main.py --rekep_paper); needs joint_space_execution.
+
+        This replaces, for this mode, the per-waypoint global IK of _solve_joint_target (several
+        seeds incl. random ones), which can pick a far configuration branch and swing the arm
+        (docs/widowxai_bringup_status.md, 2026-09-30; tableware runs 2026-11-30). Seeding only
+        from the current joints keeps consecutive solutions on one branch, as on the real robot;
+        where that branch cannot reach, the arm falls short instead (the real system's failure
+        mode too). The IK result is sent even when not within tolerance, as PyBullet's IK has no
+        success flag either.
+        """
+        cfg = self.config['paper_execution']
+        step_pos = float(cfg.get('interp_pos', 0.005))
+        step_rot = np.deg2rad(float(cfg.get('interp_rot_deg', 1.0)))
+        current_pose = self.get_ee_pose()
+        num_steps = get_linear_interpolation_steps(current_pose, target_pose, step_pos, step_rot)
+        pose_seq = linear_interpolate_poses(current_pose, target_pose, num_steps) if num_steps > 1 \
+            else np.array([target_pose])
+        for pose in pose_seq:
+            self._command_ik_local(pose)
+        # hold the final joint target until the pose is reached (precise) or the budget runs out
+        reached = False
+        for _ in range(max_steps):
+            reached, pos_error, rot_error = self._check_reached_ee(
+                target_pose[:3], target_pose[3:7], pos_threshold, rot_threshold)
+            if reached:
+                break
+            action = self._empty_action()
+            action[self.gripper_action_idx] = self.last_og_gripper_action
+            self._step(action=action)
+        if not reached:
+            print(f'{bcolors.WARNING}[environment.py | {get_clock_time()}] OSC pose not reached after '
+                  f'{max_steps} steps (pos_error: {pos_error.round(4)}, rot_error: '
+                  f'{np.rad2deg(rot_error).round(4)}) [paper execution]{bcolors.ENDC}', flush=True)
+
+    def _command_ik_local(self, pose):
+        """One control step: IK seeded from the current joints, sent as the joint target."""
+        q_cur = self.get_arm_joint_postions()
+        lo, hi = self._arm_limits
+        if self.config['paper_execution'].get('ik', 'dls') == 'dls':
+            # PyBullet's algorithm (damped least squares from the current joints) -- the paper's
+            q, pos_err, rot_err = self.exec_ik.solve_dls(T.convert_pose_quat2mat(pose), q_cur, lo, hi)
+            self._paper_ik_err = (pos_err, rot_err)
+        else:
+            # Lula CCD seeded at the current joints (first version; jumps branches, see solve_dls)
+            r = self.exec_ik.solve(T.convert_pose_quat2mat(pose), position_tolerance=0.005,
+                                   orientation_tolerance=0.05, orientation_weight=0.5,
+                                   max_iterations=200, initial_joint_pos=q_cur)
+            q = np.clip(np.asarray(r.cspace_position, dtype=float), lo, hi)
+            pos_err = float(r.position_error)
+        jump = float(np.max(np.abs(q - q_cur)))
+        if jump > 0.5:   # diagnostic only: count how often even the local IK jumps
+            self._paper_big_steps = getattr(self, '_paper_big_steps', 0) + 1
+            j = int(np.argmax(np.abs(q - q_cur)))
+            print(f"[PAPER IK] joint step {jump:.2f} rad in one control step "
+                  f"(pos err {pos_err * 100:.1f} cm) joint_{j}: "
+                  f"{q_cur[j]:.2f} -> {q[j]:.2f} (limits {lo[j]:.2f}..{hi[j]:.2f}) "
+                  f"q_cur={np.round(q_cur, 2).tolist()}", flush=True)
+        self._q_cmd = q
+        self._dq = None
+        action = self._empty_action()
+        action[self.gripper_action_idx] = self.last_og_gripper_action
+        self._step(action=action)
+
     def sleep(self, seconds):
         start = time.time()
         while time.time() - start < seconds:
@@ -1052,10 +1133,108 @@ class ReKepOGEnv:
             self.video_cache.pop(0)
             self.video_cache.append(rgb)
         self.step_counter += 1
+        self._sync_grasp_collision_filter()
+        self._log_trajectory()
         _t2 = time.perf_counter()  # [STEP TIMING]
         self._t_sim.append(_t1 - _t0)
         self._t_cam.append(_t2 - _t1)
         self._t_step_exit = _t2
+
+    def _sync_grasp_collision_filter(self):
+        """Opt-in (env config `filter_grasp_collisions`; main.py --set env.filter_grasp_collisions=true):
+        while an object is held by assisted grasping, ignore collisions between it and the
+        finger links.
+
+        Assisted grasping welds the object to the eef link with a fixed joint at the moment the
+        fingers touch it (OmniGibson manipulation_robot.py _establish_grasp_rigid; the matching
+        filtered-collision code there is commented out). For a rim pinch the fingers are pressed
+        into the rim's collision hull by then (65-75 N), so the weld holds the penetration and the
+        contact solver keeps pushing the fingers out -- with nothing left to give way but the arm.
+        Logged 2026-12-02 (scene_checks/runs/plates_black_plate_E1): the eef moved 21 cm in the
+        2 steps after the weld, shoulder/elbow/wrist efforts 2-8x their limits, only fingers <->
+        plate in contact. A real gripper never interpenetrates, so this removes a simulator
+        artefact rather than changing the method."""
+        if not self.config.get('filter_grasp_collisions'):
+            return
+        arm = self.robot.default_arm
+        held = self.robot._ag_obj_in_hand[arm]
+        prev = getattr(self, '_filtered_obj', None)
+        if held is prev:
+            return
+        fingers = list(self.robot.finger_links[arm])
+        if prev is not None:
+            # Released: restore only once the fingers are clear of it. Restoring at the moment of
+            # release, with the fingers still inside its collision hull, flung the cup off the
+            # table onto the floor 82 cm away (scene_checks/runs/cups_red_cup_E5, 2026-12-02).
+            if held is None:
+                ee = T.to_numpy(self.robot.get_eef_position())
+                lo, hi = (T.to_numpy(v) for v in prev.aabb)
+                dx = np.maximum(np.maximum(lo - ee, ee - hi), 0.0)
+                if np.linalg.norm(dx) < 0.05:
+                    return   # still too close; check again next step
+            for fl in fingers:
+                for link in prev.links.values():
+                    fl.remove_filtered_collision_pair(prim=link)
+            print(f"[GRASP FILTER] step {self.step_counter}: collisions fingers<->{prev.name} restored", flush=True)
+        if held is not None:
+            for fl in fingers:
+                for link in held.links.values():
+                    fl.add_filtered_collision_pair(prim=link)
+            print(f"[GRASP FILTER] step {self.step_counter}: collisions fingers<->{held.name} filtered", flush=True)
+        self._filtered_obj = held
+
+    def _log_trajectory(self):
+        """Per-step trajectory for judging *how* the arm moved, not just whether the task ended
+        well (opt-in: env var REKEP_TRAJ_LOG=<csv path>). One row per sim step: step, eef
+        position (world), arm joint positions, commanded arm joints. Flushed every row so a run
+        killed by a timeout still leaves its trajectory."""
+        path = os.environ.get('REKEP_TRAJ_LOG')
+        if not path:
+            return
+        arm_ = self.robot.default_arm
+        aidx = T.to_numpy(self.robot.arm_control_idx[arm_]).astype(int)
+        gidx = T.to_numpy(self.robot.gripper_control_idx[arm_]).astype(int)
+        if getattr(self, '_traj_file', None) is None:
+            self._traj_file = open(path, 'w')
+            n = len(aidx)
+            self._traj_file.write('step,ee_x,ee_y,ee_z,' + ','.join(f'q{i}' for i in range(n)) + ','
+                                  + ','.join(f'qcmd{i}' for i in range(n)) + ','
+                                  + ','.join(f'eff{i}' for i in range(n)) + ','
+                                  + ','.join(f'finger{i}' for i in range(len(gidx))) + ','
+                                  + ','.join(f'finger_eff{i}' for i in range(len(gidx))) + ',held\n')
+        ee = T.to_numpy(self.robot.get_eef_position())
+        q = self.get_arm_joint_postions()
+        qc = self._q_cmd if getattr(self, '_q_cmd', None) is not None else np.full(len(q), np.nan)
+        allq = T.to_numpy(self.robot.get_joint_positions())
+        alle = T.to_numpy(self.robot.get_joint_efforts())
+        held_ = 1.0 if self.robot._ag_obj_in_hand[arm_] is not None else 0.0
+        self._traj_file.write(','.join(str(round(float(v), 5)) for v in
+                                       [self.step_counter, *ee, *q, *qc, *alle[aidx], *allq[gidx],
+                                        *alle[gidx], held_]) + '\n')
+        self._traj_file.flush()
+        # When the arm leaves its command (|cmd - actual| > 0.3 rad on some joint), say what is
+        # pushing it: joint efforts vs limits and every contact on the robot and the held object.
+        gap = np.abs(qc - q)
+        if np.nanmax(gap, initial=0.0) > 0.3 and getattr(self, '_diverge_reports', 0) < 12:
+            self._diverge_reports = getattr(self, '_diverge_reports', 0) + 1
+            arm = self.robot.default_arm
+            idx = T.to_numpy(self.robot.arm_control_idx[arm]).astype(int)
+            eff = T.to_numpy(self.robot.get_joint_efforts())[idx]
+            effn = T.to_numpy(self.robot.get_joint_efforts(normalized=True))[idx]
+            def contacts(entity):
+                pairs = set()
+                for name, link in entity.links.items():
+                    for c in link.contact_list():
+                        other = c.body1 if str(c.body0).startswith(entity.prim_path) else c.body0
+                        if not str(other).startswith(entity.prim_path):
+                            pairs.add(f"{name}<->{str(other).split('/')[-2]}/{str(other).split('/')[-1]}")
+                return sorted(pairs)
+            held = self.robot._ag_obj_in_hand[arm]
+            print(f"[DIVERGE step {self.step_counter}] gap={np.round(gap, 2).tolist()} "
+                  f"effort={np.round(eff, 2).tolist()} eff_norm={np.round(effn, 2).tolist()} "
+                  f"contacts[robot]={contacts(self.robot)} "
+                  f"contacts[{held.name if held is not None else '-'}]="
+                  f"{contacts(held) if held is not None else '-'}", flush=True)
 
     def report_step_timing(self, tag='final'):
         """[STEP TIMING] cumulative summary of where the wall clock went. See __init__.

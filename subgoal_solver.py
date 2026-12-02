@@ -27,7 +27,17 @@ def objective(opt_vars,
             is_grasp_stage,
             grasp_obj_axis=None,
             collision_margin=0.10,
+            paper=None,
             return_debug_dict=False):
+    """`paper` (dict or None): the sub-goal terms of the paper's real-world system that the demo
+    code leaves out (arXiv:2409.01652v2 Appendix A.8; docs/rekep_sim_vs_real.md ch.8 in the
+    research repo). None = the demo's objective, unchanged. Keys:
+      facing_down_weight  the paper bounds the sub-goal to "the half hemisphere where the
+                          end-effector faces down" (Franka joint limits); here a large penalty on
+                          the approach axis pointing up, since Euler bounds cannot express it
+      prev_homo, consistency_weight
+                          solution consistency: stay close to the previous solution
+    """
 
     debug_dict = {}
     # unnormalize variables and do conversion
@@ -35,6 +45,17 @@ def objective(opt_vars,
     opt_pose_homo = T.pose2mat([opt_pose[:3], T.euler2quat(opt_pose[3:])])
 
     cost = 0
+    if paper is not None:
+        # approach axis = eef z (column 2; see the grasp cost below)
+        if paper.get('facing_down_weight', 0.0) > 0:
+            up = max(0.0, float(opt_pose_homo[2, 2]))
+            debug_dict['facing_down_cost'] = paper['facing_down_weight'] * up
+            cost += debug_dict['facing_down_cost']
+        if paper.get('consistency_weight', 0.0) > 0 and paper.get('prev_homo') is not None:
+            consistency_cost = paper['consistency_weight'] * consistency(
+                opt_pose_homo[None], paper['prev_homo'][None], rot_weight=1.5)
+            debug_dict['consistency_cost'] = consistency_cost
+            cost += consistency_cost
     # collision cost
     if collision_points_centered is not None:
         collision_cost = 0.8 * calculate_collision_cost(opt_pose_homo[None], sdf_func, collision_points_centered, collision_margin)
@@ -261,7 +282,8 @@ class SubgoalSolver:
                     is_grasp_stage,
                     grasp_obj_axis,
                     # as in path_solver; 0.10 m is ReKep's value (main.py --subgoal_collision_margin)
-                    self.config.get('collision_margin', 0.10))
+                    self.config.get('collision_margin', 0.10),
+                    self._paper_terms(from_scratch))
 
         # ====================================
         # = solve optimization
@@ -312,4 +334,15 @@ class SubgoalSolver:
         # cache opt_result for future use if successful
         if opt_result.success:
             self.last_opt_result = copy.deepcopy(opt_result)
+        self.last_sol_homo = T.pose2mat([sol[:3], sol[3:]])  # for the consistency cost
         return sol, debug_dict
+
+    def _paper_terms(self, from_scratch):
+        """The paper's extra sub-goal costs (config subgoal_solver.paper; main.py --rekep_paper),
+        or None for the demo objective. No previous solution at the start of a stage."""
+        cfg = self.config.get('paper')
+        if not cfg:
+            return None
+        terms = dict(cfg)
+        terms['prev_homo'] = None if from_scratch else getattr(self, 'last_sol_homo', None)
+        return terms

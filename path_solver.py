@@ -34,7 +34,19 @@ def objective(opt_vars,
                 initial_joint_pos,
                 reset_joint_pos,
                 collision_margin=0.20,
+                paper=None,
                 return_debug_dict=False):
+    """`paper` (dict or None): the path-cost terms of the paper's real-world system that the
+    demo code leaves out (arXiv:2409.01652v2 Appendix A.9; docs/rekep_sim_vs_real.md ch.8 in
+    the research repo). None = the demo's objective, unchanged. Keys:
+      ignore_radius       collision is not counted for dense samples within this distance (m) of
+                          the start or the target ("tends to stabilize the solution")
+      table_z, table_weight
+                          table clearance: penalise collision points below the table top
+      prev_pos, consistency_weight
+                          solution consistency: the dense path's positions stay close to the
+                          previous solution's (pairwise distance of the two sets)
+    """
 
     debug_dict = {}
     debug_dict['num_control_points'] = len(opt_vars) // 6
@@ -53,9 +65,31 @@ def objective(opt_vars,
     cost = 0
     # collision cost
     if collision_points_centered is not None:
-        collision_cost = 0.5 * calculate_collision_cost(poses_homo[start_idx:end_idx], sdf_func, collision_points_centered, collision_margin)
+        inner = poses_homo[start_idx:end_idx]
+        if paper is not None and paper.get('ignore_radius', 0.0) > 0 and len(inner) > 0:
+            pos = inner[:, :3, 3]
+            far = ((np.linalg.norm(pos - poses_homo[0, :3, 3], axis=1) > paper['ignore_radius']) &
+                   (np.linalg.norm(pos - poses_homo[-1, :3, 3], axis=1) > paper['ignore_radius']))
+            inner = inner[far]
+        collision_cost = 0.0
+        if len(inner) > 0:
+            collision_cost = 0.5 * calculate_collision_cost(inner, sdf_func, collision_points_centered, collision_margin)
         debug_dict['collision_cost'] = collision_cost
         cost += collision_cost
+        # table clearance (paper A.9)
+        if paper is not None and paper.get('table_weight', 0.0) > 0 and len(inner) > 0:
+            pts = np.einsum('nij,mj->nmi', inner[:, :3, :3], collision_points_centered) + inner[:, None, :3, 3]
+            table_cost = paper['table_weight'] * float(np.sum(np.clip(paper['table_z'] - pts[..., 2], 0.0, None)))
+            debug_dict['table_cost'] = table_cost
+            cost += table_cost
+
+    # solution consistency (paper A.8/A.9)
+    if paper is not None and paper.get('consistency_weight', 0.0) > 0 and paper.get('prev_pos') is not None:
+        cur = poses_homo[:, :3, 3]
+        d = np.linalg.norm(cur[:, None, :] - paper['prev_pos'][None, :, :], axis=2)
+        consistency_cost = paper['consistency_weight'] * float(d.min(axis=1).mean())
+        debug_dict['consistency_cost'] = consistency_cost
+        cost += consistency_cost
 
     # penalize path length
     pos_length, rot_length = path_length(poses_homo)
@@ -269,7 +303,8 @@ class PathSolver:
                     # Gripper points closer than this to any scene surface are penalised along the
                     # path. 0.20 m is ReKep's value (Fetch, large objects); a crowded tabletop of
                     # small objects leaves no free space at that margin (main.py --path_collision_margin).
-                    self.config.get('collision_margin', 0.20))
+                    self.config.get('collision_margin', 0.20),
+                    self._paper_terms(from_scratch))
 
         # ====================================
         # = solve optimization
@@ -322,4 +357,23 @@ class PathSolver:
         # cache opt_result for future use if successful
         if opt_result.success:
             self.last_opt_result = copy.deepcopy(opt_result)
+        # previous solution for the consistency cost: the dense path just returned
+        if self.config.get('paper', {}).get('consistency_weight', 0.0) > 0:
+            cps = np.concatenate([start_pose[None], sol.reshape(-1, 6), end_pose[None]], axis=0)
+            cps_homo = T.convert_pose_euler2mat(cps)
+            dense, _ = get_samples_jitted(cps_homo, T.convert_pose_mat2quat(cps_homo),
+                                          self.config['opt_interpolate_pos_step_size'],
+                                          self.config['opt_interpolate_rot_step_size'])
+            self.last_dense_pos = np.asarray(dense)[:, :3]
         return poses_quat, debug_dict
+
+    def _paper_terms(self, from_scratch):
+        """The paper's extra path costs (config path_solver.paper; main.py --rekep_paper), or None
+        for the demo objective. The consistency term has no previous solution at the start of a
+        stage (from_scratch), as the paper's first solve of a stage is from scratch too."""
+        cfg = self.config.get('paper')
+        if not cfg:
+            return None
+        terms = dict(cfg)
+        terms['prev_pos'] = None if from_scratch else getattr(self, 'last_dense_pos', None)
+        return terms

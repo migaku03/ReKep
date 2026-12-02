@@ -1,3 +1,5 @@
+import copy
+import yaml
 import torch
 import numpy as np
 import json
@@ -25,10 +27,56 @@ from utils import (
     print_opt_debug_dict,
 )
 
+# The paper's real-world system (arXiv:2409.01652v2), where the demo code differs. Values the
+# paper states are marked [paper]; the paper gives no weights for its auxiliary costs, so those
+# take the demo's existing scale for the nearest term [scale].
+REKEP_PAPER = {
+    'subgoal_solver': {
+        'collision_margin': 0.15,          # [paper] A.8 "threshold of 15cm" (HTML v2; PDF unchecked)
+        'max_collision_points': 30,        # [paper] A.8 "maximum of 30 points"
+        'paper': {
+            'facing_down_weight': 200.0,   # [paper] A.8 bound to the facing-down hemisphere; a bound,
+                                           #   so weighted like a constraint violation (x200) [scale]
+            'consistency_weight': 1.0,     # [paper] A.8 consistency cost; x1.0 like the pose regulariser [scale]
+        },
+    },
+    'path_solver': {
+        'max_collision_points': 30,        # [paper] A.8/A.9
+        'paper': {
+            'ignore_radius': 0.05,         # [paper] A.9 "ignore the collision ... 5cm radius near the start and the target"
+            'table_z': 0.697,              # table top of the pen_widowxai / claw scenes (tools/check_claw_scene.py)
+            'table_weight': 0.5,           # [paper] A.9 table clearance; x0.5 like path collision [scale]
+            'consistency_weight': 1.0,     # [paper] A.9 consistency cost [scale]
+        },
+    },
+    'env': {
+        'paper_execution': {'interp_pos': 0.005, 'interp_rot_deg': 1.0,  # [paper] A.2 5mm / 1 degree
+                            'ik': 'dls'},  # [paper] A.2 PyBullet IK = damped least squares (ik_solver.solve_dls)
+    },
+}
+
+
 class Main:
     def __init__(self, scene_file, visualize=False, config_path="./configs/config.yaml",
-                 collision_margins=(None, None), ik_max_joint_jump=None):
+                 collision_margins=(None, None), ik_max_joint_jump=None, rekep_paper=False,
+                 overrides=None):
         global_config = get_config(config_path=config_path)
+        # --rekep_paper: the parts of the paper's real-world system the demo code leaves out
+        # (docs/rekep_sim_vs_real.md ch.8 in the research repo). Applied first, so the explicit
+        # margin flags below still override the paper's sub-goal margin.
+        if rekep_paper:
+            for key, value in REKEP_PAPER.items():
+                global_config[key].update(copy.deepcopy(value))
+        # --set section.key=value (repeatable): one-off overrides for experiments, applied after
+        # --rekep_paper so a sweep can vary any single value of it
+        for spec in (overrides or []):
+            key, value = spec.split('=', 1)
+            node = global_config
+            *path, leaf = key.split('.')
+            for p in path:
+                node = node.setdefault(p, {})
+            node[leaf] = yaml.safe_load(value)
+            print(f'[CONFIG] {key} = {node[leaf]!r}', flush=True)
         # --ik_max_joint_jump: see environment.py _solve_joint_target
         if ik_max_joint_jump is not None:
             global_config['env']['ik_max_joint_jump'] = ik_max_joint_jump
@@ -471,6 +519,16 @@ class Main:
         _advance = np.zeros(3)
         _advance[_col] = self.config['grasp_depth']
         grasp_pose[:3] += T.quat2mat(pregrasp_pose[3:]) @ _advance
+        # --grasp_min_eef_z (config main.grasp_min_eef_z): never aim the eef (= fingertip, see
+        # config_widowxai.yaml) below this height. The advance above is aimed through the object
+        # and, for anything low, through the tabletop; the move then cannot converge and the arm
+        # pushes into the table with shoulder and elbow at their 27 Nm limit for the whole 120
+        # steps. Logged 2026-12-02 (scene_checks/black_plate_lift_explosion.png): that is the state
+        # the lift starts from when the arm is flung up at 4 m/s. Off by default (pen unchanged).
+        _min_z = self.config.get('grasp_min_eef_z')
+        if _min_z is not None and grasp_pose[2] < _min_z:
+            print(f"[GRASP] advance target z {grasp_pose[2]:.4f} clamped to {_min_z:.4f}", flush=True)
+            grasp_pose[2] = _min_z
         # [GRASP AXES] stays: it is what settled the above, and it fires once per grasp.
         _R = T.quat2mat(pregrasp_pose[3:])
         _ratio = self.config.get('grasp_standoff_ratio', 0.5)
@@ -519,6 +577,13 @@ if __name__ == "__main__":
                         help='rad; with joint-space execution, do not switch arm configuration '
                              'between waypoints when that would move a joint further than this '
                              '(default: off)')
+    parser.add_argument('--set', action='append', default=[], metavar='SECTION.KEY=VALUE',
+                        help='override one config value for this run (YAML value), e.g. '
+                             '--set main.grasp_min_eef_z=0.70 --set subgoal_solver.paper.consistency_weight=5')
+    parser.add_argument('--rekep_paper', action='store_true',
+                        help="use the paper's real-world solver costs and execution (5mm/1deg "
+                             "steps, IK from the current joints) where the demo code differs; "
+                             "see REKEP_PAPER")
     args = parser.parse_args()
 
     if args.apply_disturbance:
@@ -653,7 +718,8 @@ if __name__ == "__main__":
     instruction = task['instruction']
     main = Main(scene_file, visualize=args.visualize, config_path=args.config,
                 collision_margins=(args.path_collision_margin, args.subgoal_collision_margin),
-                ik_max_joint_jump=args.ik_max_joint_jump)
+                ik_max_joint_jump=args.ik_max_joint_jump, rekep_paper=args.rekep_paper,
+                overrides=args.set)
     main.perform_task(instruction,
                     rekep_program_dir=(args.program_dir or task['rekep_program_dir']) if args.use_cached_query else None,
                     disturbance_seq=task.get('disturbance_seq', None) if args.apply_disturbance else None)
