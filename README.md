@@ -1,3 +1,93 @@
+# ReKep のクレーンゲーム（MM工学演習 II・萩田・宮下研）
+
+人が自然言語で物を指示すると、LLM がそれを ReKep の制約に変換し、シミュレーション上の WidowX AI が物を掴んで目標の場所に置く。坂本・XIAO の演習用リポジトリ。
+
+- 元のコード：[huangwl18/ReKep](https://github.com/huangwl18/ReKep)（Wenlong Huang ほか、CoRL 2024）
+- WidowX AI への移植：[migaku03/ReKep](https://github.com/migaku03/ReKep) の `robot/widowx-ai` ブランチを履歴ごと引き継いだ（リモート名 `research`）。移植側の修正は `git fetch research && git merge research/robot/widowx-ai` で取り込める
+- OpenAI のキーは `.env` に置き、コミットしない（`.gitignore` 済み）
+- 演習の資料は [exercise/](exercise/)：[講義の概要](exercise/README.md)、[開発計画・ToDo](exercise/PLAN.md)（案）、キャッチアップガイド（`exercise/rekep_catchup.html`）
+
+## クレーンゲームの動かし方（2026-12-04 時点）
+
+手書きの制約でカップ・皿を運ぶところまでは確認済み。経緯と結果は
+[docs/experiments_2026-12-04.md](docs/experiments_2026-12-04.md)（最後の 15 回で 13 回成功、失敗 2 回は原因特定済み）。
+
+### 共通の設定
+
+設定ファイルの既定値（100 Hz、フィルタなし）は、ペンの場面と共用のため変えていない。
+クレーンゲームでは **必ず次の引数を付ける**（以下 `$COMMON`）。
+
+```bash
+COMMON="--config ./configs/config_widowxai.yaml --rekep_paper --path_collision_margin 0.05 \
+  --set env.og_sim.physics_frequency=200 \
+  --set env.filter_grasp_collisions=true --set env.filter_restart_sim=true \
+  --set main.grasp_table_clearance=0.003"
+```
+
+| 引数 | 意味 |
+|---|---|
+| `--rekep_paper` | 論文の実機と同じ解き方・動かし方（5 mm / 1° 刻み、今の関節角から IK） |
+| `physics_frequency=200` | 100 Hz では落とした物体が跳ねる・大皿で落ちることがあった |
+| `filter_grasp_collisions` / `filter_restart_sim` | 掴んでいる間は指と物体の衝突を切る（シミュレータの把持補助で指が物体にめり込むことへの補正。実機には無い）。**再起動ありでないと効かない** |
+| `grasp_table_clearance=0.003` | 掴む高さの下限を「机の当たり判定の面＋指先の出っ張り＋3 mm」にする |
+
+- 1 回 3〜5 分、最大 8 分ほど（`timeout 480` を推奨）。
+- 毎回、最後にシミュレータを閉じるところで異常終了する（終了コード 139）。結果の判定の後なので問題ない。
+- `REKEP_TRAJ_LOG=<csv>` を付けると毎ステップの軌跡を記録する。`python tools/audit_traj.py <csv>` で
+  暴れ（`VIOLENT`）、押し付け（`PRESS`）、把持中の指と物体の接触（`CONTACT`）を確認できる。
+- 成否は最後に `[OUTCOME] SUCCESS / FAILURE` と出る（入れ物の中・置いた・離した・入れ物が動いていない）。
+
+### 手書きの制約で動かす
+
+```bash
+python main.py --task cups --use_cached_query --program_dir ./vlm_query/cups_red_cup $COMMON
+# 初期位置をずらす: --obj_offset red_cup:+0.015,-0.010
+```
+
+カップの場面（`--task cups`）の 4 物体：
+
+| 物体 | 手書きの制約 | 指示文 | 判定 |
+|---|---|---|---|
+| 赤いカップ | `vlm_query/cups_red_cup` | `put the red cup in the box` | `red_cup:box` |
+| 青いカップ | `vlm_query/cups_blue_cup` | `put the blue cup in the box` | `blue_cup:box` |
+| グラス | `vlm_query/cups_glass` | `put the glass in the box` | `glass:box` |
+| マグ | `vlm_query/cups_mug` | `put the mug in the box` | `mug:box` |
+
+皿の場面（`--task plates`）は調整中のため、当面はカップだけを使う。
+
+### API（VLM）で制約を作って動かす
+
+キーポイントの提案（シミュレータが要る）と VLM への問い合わせ（1 回だけ・課金）を分けて行う。
+問い合わせの結果はフォルダに残るので、同じ制約で何度でも回せる。
+
+```bash
+# 1. キーポイントの提案（API は使わない）。projected_img.png が VLM に渡す画像
+python tools/propose_keypoints.py --scene_file ./configs/og_scene_file_claw_cups.json \
+  --config ./configs/config_widowxai.yaml --out keypoint_proposals/cups
+# 2. VLM に問い合わせる（課金。確認を求められる。--model gpt-4o-mini で安く予行演習できる）
+python tools/query_vlm.py keypoint_proposals/cups --config ./configs/config_widowxai.yaml \
+  --instruction "put the blue cup in the box" --grasp_jaw_radial --outcome blue_cup:box \
+  --key-file <リポジトリの外に置いたキーのファイル>
+#    → vlm_query/<日時>_put_the_blue_cup_in_the_box/ ができる
+# 3. その制約で動かす
+python main.py --task cups --use_cached_query --program_dir ./vlm_query/<2 でできたフォルダ> $COMMON
+```
+
+- `--grasp_jaw_radial` は、手書きの制約と同じ「縁をつまむ」掴み方にする設定。人がタスクごとに与える
+  設定で、VLM の出力ではない。付けないと上から掴む方式になり、手書きとの比較に掴み方の違いが混ざる。
+- `--outcome` を付けると、手書きと同じ自動判定が出る。
+- 応答の解析に失敗しても、`output_raw.txt` は残る。直したら `--reparse <フォルダ>` で、課金なしで作り直せる。
+- VLM の出力を手で直して、手書きの制約として使ってもよい（`stage*_constraints.txt` と `metadata.json`）。
+- 1 回でそのまま流すこともできる（未検証）：
+  `python main.py --task cups --instruction "put the mug in the box" --outcome mug:box $COMMON`
+  （`--use_cached_query` なし。`--task cups` なら縁をつまむ設定は自動で付く）。
+- 注意：2026-12-04 にカップの場面で 1 を試した結果、17 個中 4 個のキーポイントがロボットの腕の上に
+  載り、赤いカップには 1 個しか載らなかった。VLM がどう扱うかは未確認。
+
+以下は元の ReKep の README。
+
+---
+
 ## ReKep: Spatio-Temporal Reasoning of Relational Keypoint Constraints for Robotic Manipulation
 
 #### [[Project Page]](https://rekep-robot.github.io/) [[Paper]](https://rekep-robot.github.io/rekep.pdf) [[Video]](https://youtu.be/2S8YhBdLdww)

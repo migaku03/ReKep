@@ -161,7 +161,10 @@ class Main:
         if self.visualize:
             self.visualizer = Visualizer(global_config['visualizer'], self.env)
 
-    def perform_task(self, instruction, rekep_program_dir=None, disturbance_seq=None, obj_offsets=None):
+    def perform_task(self, instruction, rekep_program_dir=None, disturbance_seq=None, obj_offsets=None,
+                     program_meta=None):
+        """program_meta: per-task settings a person gives, merged into a VLM-generated program's
+        metadata (live query only; a cached program carries its own): grasp_jaw_radial, outcome."""
         self.env.reset()
         # --obj_offset NAME:DX,DY: slide an object across the table after reset (trial-to-trial
         # variation; identical starts give identical runs). Cached keypoints inside the object's
@@ -203,6 +206,7 @@ class Main:
             if self.visualize:
                 self.visualizer.show_img(projected_img)
             metadata = {'init_keypoint_positions': keypoints, 'num_keypoints': len(keypoints)}
+            metadata.update(program_meta or {})
             rekep_program_dir = self.constraint_generator.generate(projected_img, instruction, metadata)
             print(f'{bcolors.HEADER}Constraints generated{bcolors.ENDC}')
         # ====================================
@@ -685,6 +689,11 @@ if __name__ == "__main__":
                         help="use the paper's real-world solver costs and execution (5mm/1deg "
                              "steps, IK from the current joints) where the demo code differs; "
                              "see REKEP_PAPER")
+    parser.add_argument('--instruction', default=None,
+                        help="override the task's instruction, e.g. 'put the blue cup in the box' "
+                             "(what the VLM is asked; ignored by a cached program's constraints)")
+    parser.add_argument('--outcome', default=None, metavar='OBJECT:TARGET',
+                        help='live query only: object and target for the SUCCESS/FAILURE report, e.g. blue_cup:box')
     args = parser.parse_args()
 
     if args.apply_disturbance:
@@ -800,23 +809,36 @@ if __name__ == "__main__":
         'tableware': {
             'scene_file': './configs/og_scene_file_claw_tableware.json',
             'instruction': 'put the red cup on the tray',
+            # round objects: pinch the rim (main.py _get_next_subgoal); given to VLM-generated
+            # programs too, so a VLM-vs-hand comparison does not also change the grasp
+            'program_meta': {'grasp_jaw_radial': True},
             'rekep_program_dir': './vlm_query/tableware_red_cup',
             },
         # tableware split in two (configs/claw_scenes.yaml); programs from tools/make_claw_programs.py
         'cups': {
             'scene_file': './configs/og_scene_file_claw_cups.json',
             'instruction': 'put the red cup in the box',
+            # round objects: pinch the rim (main.py _get_next_subgoal); given to VLM-generated
+            # programs too, so a VLM-vs-hand comparison does not also change the grasp
+            'program_meta': {'grasp_jaw_radial': True},
             'rekep_program_dir': './vlm_query/cups_red_cup',
             },
         'plates': {
             'scene_file': './configs/og_scene_file_claw_plates.json',
             'instruction': 'put the black plate on the tray',
+            # round objects: pinch the rim (main.py _get_next_subgoal); given to VLM-generated
+            # programs too, so a VLM-vs-hand comparison does not also change the grasp
+            'program_meta': {'grasp_jaw_radial': True},
             'rekep_program_dir': './vlm_query/plates_black_plate',
             },
     }
     task = task_list[args.task]
     scene_file = task['scene_file']
-    instruction = task['instruction']
+    instruction = args.instruction or task['instruction']
+    program_meta = dict(task.get('program_meta', {}), instruction=instruction)
+    if args.outcome:
+        _obj, _target = args.outcome.split(':', 1)
+        program_meta['outcome'] = {'object': _obj, 'target': _target}
     main = Main(scene_file, visualize=args.visualize, config_path=args.config,
                 collision_margins=(args.path_collision_margin, args.subgoal_collision_margin),
                 ik_max_joint_jump=args.ik_max_joint_jump, rekep_paper=args.rekep_paper,
@@ -824,4 +846,4 @@ if __name__ == "__main__":
     main.perform_task(instruction,
                     rekep_program_dir=(args.program_dir or task['rekep_program_dir']) if args.use_cached_query else None,
                     disturbance_seq=task.get('disturbance_seq', None) if args.apply_disturbance else None,
-                    obj_offsets=args.obj_offset)
+                    obj_offsets=args.obj_offset, program_meta=program_meta)

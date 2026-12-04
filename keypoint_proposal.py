@@ -13,7 +13,11 @@ class KeypointProposer:
         self.dinov2 = torch.hub.load('facebookresearch/dinov2', 'dinov2_vits14').eval().to(self.device)
         self.bounds_min = np.array(self.config['bounds_min'])
         self.bounds_max = np.array(self.config['bounds_max'])
-        self.mean_shift = MeanShift(bandwidth=self.config['min_dist_bt_keypoints'], bin_seeding=True, n_jobs=32)
+        # n_jobs is upstream's 32 unless the config says otherwise. MeanShift's result does not
+        # depend on it; on Windows each of the 32 loky workers loads torch's CUDA DLLs and the page
+        # file runs out (WinError 1455, 2026-12-04), so config_widowxai.yaml sets 1.
+        self.mean_shift = MeanShift(bandwidth=self.config['min_dist_bt_keypoints'], bin_seeding=True,
+                                    n_jobs=self.config.get('n_jobs', 32))
         self.patch_size = 14  # dinov2
         np.random.seed(self.config['seed'])
         torch.manual_seed(self.config['seed'])

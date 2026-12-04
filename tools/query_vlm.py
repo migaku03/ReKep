@@ -82,14 +82,32 @@ def summarise(task_dir):
         print(f"[phase3] WARNING keypoint indices out of range: {bad}", flush=True)
 
 
+def task_metadata(args):
+    """Settings a person gives per task, not the VLM: they go into metadata.json next to what the
+    VLM wrote. --grasp_jaw_radial selects main.py's rim pinch for round objects (cups, plates),
+    which the hand-written claw programs (tools/make_claw_programs.py) also set; without it the
+    run falls back to the top-down grasp and a VLM-vs-hand comparison would mix in a different
+    grasp. --outcome names the object and its target so main.py can judge success itself."""
+    meta = {'instruction': args.instruction}
+    if args.grasp_jaw_radial:
+        meta['grasp_jaw_radial'] = True
+    if args.outcome:
+        obj, target = args.outcome.split(':', 1)
+        meta['outcome'] = {'object': obj, 'target': target}
+    return meta
+
+
 def main(args):
-    cfg = get_config(config_path="./configs/config.yaml")['constraint_generator']
+    global INSTRUCTION
+    INSTRUCTION = args.instruction
+    cfg = get_config(config_path=args.config)['constraint_generator']
     if args.model:
         cfg['model'] = args.model
     if args.max_tokens:
         cfg['max_tokens'] = args.max_tokens
 
     img, metadata = load_proposal(args.proposal)
+    metadata.update(task_metadata(args))
 
     if args.reparse:
         # ConstraintGenerator.__init__ reads OPENAI_API_KEY unconditionally, even though nothing
@@ -126,9 +144,9 @@ def main(args):
             sys.exit("aborted")
 
     task_dir = gen_and_report(cfg, img, metadata)
-    print(f"\n[phase3] Phase 4: point rekep_program_dir at this directory in main.py:373, then\n"
-          f"[phase3]   python main.py --task pen --use_cached_query", flush=True)
-    print(f"[phase3]   {os.path.relpath(task_dir, REKEP_DIR)}", flush=True)
+    print(f"\n[phase3] Phase 4: run it with\n"
+          f"[phase3]   python main.py --task <task> --use_cached_query "
+          f"--program_dir {os.path.relpath(task_dir, REKEP_DIR)} --config {args.config}", flush=True)
 
 
 def gen_and_report(cfg, img, metadata):
@@ -151,6 +169,16 @@ if __name__ == "__main__":
     parser.add_argument('--reparse', default=None, metavar='DIR',
                         help='re-parse DIR/output_raw.txt instead of calling the API')
     parser.add_argument('-y', '--yes', action='store_true', help='skip the confirmation prompt')
+    parser.add_argument('--config', default='./configs/config.yaml',
+                        help='config whose constraint_generator section to use '
+                             '(./configs/config_widowxai.yaml for the claw scenes)')
+    parser.add_argument('--instruction', default=INSTRUCTION,
+                        help="task instruction sent to the VLM, e.g. 'put the red cup in the box'")
+    parser.add_argument('--grasp_jaw_radial', action='store_true',
+                        help='pinch the rim of a round object (cups, plates), as the hand-written '
+                             'claw programs do')
+    parser.add_argument('--outcome', default=None, metavar='OBJECT:TARGET',
+                        help='e.g. red_cup:box, so main.py reports SUCCESS/FAILURE')
     args = parser.parse_args()
     try:
         main(args)

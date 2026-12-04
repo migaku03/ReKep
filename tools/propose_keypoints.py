@@ -31,6 +31,7 @@ import torch
 import environment
 from environment import ReKepOGEnv
 from keypoint_proposal import KeypointProposer
+from robots.widowxai import WidowXAI  # noqa: F401  (registers the robot class for config_widowxai.yaml)
 from utils import get_config
 
 
@@ -77,7 +78,7 @@ def write_comparison(projected_bgr, out_dir):
 
 
 def main(args):
-    cfg = get_config(config_path="./configs/config.yaml")
+    cfg = get_config(config_path=args.config)
     seed = cfg['main']['seed']
     np.random.seed(seed)
     torch.manual_seed(seed)
@@ -162,6 +163,8 @@ def main(args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--scene_file', default='./configs/og_scene_file_pen.json')
+    parser.add_argument('--config', default='./configs/config.yaml',
+                        help='robot / camera config (./configs/config_widowxai.yaml for the claw scenes)')
     parser.add_argument('--out', default=None,
                         help='output directory (default: ./keypoint_proposals/<timestamp>)')
     parser.add_argument('--no-appearance-override', dest='no_appearance_override',
