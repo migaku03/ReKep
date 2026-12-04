@@ -660,6 +660,39 @@ class ReKepOGEnv:
     def get_ee_pos(self):
         return self.get_ee_pose()[:3]
 
+    def _finger_vertices(self):
+        """(mesh prim path, vertices in that mesh's own frame) for the finger pads' collision
+        meshes. Vertices, not trimesh.sample(): sampling would draw from the global numpy RNG."""
+        if getattr(self, '_finger_verts', None) is None:
+            self._finger_verts = []
+            for link in self.robot.finger_links[self.robot.default_arm]:
+                for mesh in link.collision_meshes.values():
+                    if mesh.prim.GetPrimTypeInfo().GetTypeName() == 'Mesh':
+                        tm = mesh_prim_mesh_to_trimesh_mesh(mesh.prim)
+                    else:
+                        tm = mesh_prim_shape_to_trimesh_mesh(mesh.prim)
+                    self._finger_verts.append((mesh.prim_path, np.asarray(tm.vertices, dtype=float)))
+        return self._finger_verts
+
+    def finger_points_world(self):
+        """World-frame collision vertices of the finger pads, as they are now."""
+        pts = []
+        for prim_path, v in self._finger_vertices():
+            M = np.asarray(PoseAPI.get_world_pose_with_scale(prim_path), dtype=float)
+            pts.append(v @ M[:3, :3].T + M[:3, 3])
+        return np.concatenate(pts, axis=0)
+
+    def finger_drop_below_eef(self, quat_xyzw):
+        """How far the lowest finger-pad point would sit below the eef if the eef had orientation
+        @quat_xyzw (fingers as they are now, normally fully open before a grasp). The eef is not
+        the fingertip: pads stopped on the table with the eef 0.9-1.5 cm above its collision surface
+        (cups_/plates_*_X runs, 2026-12-04), depending on the approach tilt."""
+        ee_pos = T.to_numpy(self.robot.get_eef_position())
+        R_now = T.quat2mat(T.to_numpy(self.robot.get_eef_orientation()))
+        local = (self.finger_points_world() - ee_pos) @ R_now      # rows: R_now^T (p - ee)
+        world_rel = local @ T.quat2mat(np.asarray(quat_xyzw, dtype=float)).T
+        return float(max(0.0, -world_rel[:, 2].min()))
+
     def get_ee_quat(self):
         return self.get_ee_pose()[3:]
     
@@ -1260,7 +1293,33 @@ class ReKepOGEnv:
                                   + ','.join(f'eff{i}' for i in range(n)) + ','
                                   + ','.join(f'finger{i}' for i in range(len(gidx))) + ','
                                   + ','.join(f'finger_eff{i}' for i in range(len(gidx))) + ',held'
-                                  + ''.join(f',{o.name}_{c}' for o in self._traj_objs for c in 'xyz') + '\n')
+                                  + ''.join(f',{o.name}_{c}' for o in self._traj_objs for c in 'xyz')
+                                  + ',finger_min_z,n_finger_obj,imp_finger_obj,n_gripper_table\n')
+        # Direct evidence for the grasp collision filter and for pressing on the table: contacts
+        # of the finger pads with the held object (or the one just released and still filtered)
+        # and with the table, as PhysX reports them this step.
+        # Before a grasp (nothing held or filtered) count the pads' contacts with any task object
+        # or container instead, so pressing on the object before the weld shows up too. Table
+        # contacts are counted for every gripper link (carriages and housing as well as pads).
+        obj_ = self.robot._ag_obj_in_hand[arm_] or getattr(self, '_filtered_obj', None)
+        obj_paths = [obj_.prim_path] if obj_ is not None else [o.prim_path for o in self._traj_objs]
+        finger_paths = {fl.prim_path for fl in self.robot.finger_links[arm_]}
+        if getattr(self, '_gripper_links', None) is None:
+            self._gripper_links = [l for n, l in self.robot.links.items()
+                                   if any(k in n.lower() for k in ('gripper', 'carriage'))]
+        n_fo, imp_fo, n_ft = 0, 0.0, 0
+        for gl in self._gripper_links:
+            for c in gl.contact_list():
+                other_ = str(c.body1) if str(c.body0).startswith(gl.prim_path) else str(c.body0)
+                if gl.prim_path in finger_paths and any(other_.startswith(p) for p in obj_paths):
+                    n_fo += 1
+                    # impulse is a structured (x, y, z) float32 record, not a plain array
+                    imp = np.asarray(c.impulse)
+                    comps = ([float(imp[n]) for n in imp.dtype.names] if imp.dtype.names
+                             else imp.astype(float).ravel().tolist())
+                    imp_fo += float(np.sqrt(sum(v * v for v in comps)))
+                elif 'table' in other_.lower():
+                    n_ft += 1
         ee = T.to_numpy(self.robot.get_eef_position())
         q = self.get_arm_joint_postions()
         qc = self._q_cmd if getattr(self, '_q_cmd', None) is not None else np.full(len(q), np.nan)
@@ -1271,7 +1330,8 @@ class ReKepOGEnv:
                                        [self.step_counter, *ee, *q, *qc, *alle[aidx], *allq[gidx],
                                         *alle[gidx], held_,
                                         *[v for o in self._traj_objs
-                                          for v in T.to_numpy(o.get_position_orientation()[0])]]) + '\n')
+                                          for v in T.to_numpy(o.get_position_orientation()[0])],
+                                        self.finger_points_world()[:, 2].min(), n_fo, imp_fo, n_ft]) + '\n')
         self._traj_file.flush()
         # When the arm leaves its command (|cmd - actual| > 0.3 rad on some joint), say what is
         # pushing it: joint efforts vs limits and every contact on the robot and the held object.

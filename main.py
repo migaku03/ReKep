@@ -153,6 +153,7 @@ class Main:
                 surf, src = float(T.to_numpy(table.aabb[1])[2]), 'table_1 AABB top (raycast found nothing)'
             paper_path['table_z'] = surf
             print(f"[CONFIG] path_solver.paper.table_z = {surf:.4f} ({src})", flush=True)
+        self.table_z = paper_path['table_z'] if paper_path is not None and 'table_z' in paper_path else None
         # initialize solvers
         self.subgoal_solver = SubgoalSolver(global_config['subgoal_solver'], ik_solver, self.env.reset_joint_pos)
         self.path_solver = PathSolver(global_config['path_solver'], ik_solver, self.env.reset_joint_pos)
@@ -612,6 +613,17 @@ class Main:
         # steps. Logged 2026-12-02 (scene_checks/black_plate_lift_explosion.png): that is the state
         # the lift starts from when the arm is flung up at 4 m/s. Off by default (pen unchanged).
         _min_z = self.config.get('grasp_min_eef_z')
+        # --set main.grasp_table_clearance=<m> replaces that fixed height: keep the lowest finger-pad
+        # point, in this grasp's orientation, <m> above the table's collision surface. The fixed
+        # 0.70 let the pads reach the table (surface 0.6923; pads stop with the eef 0.9-1.5 cm
+        # above it), so every grasp of the 2026-12-04 X runs ended with shoulder or elbow pressing
+        # the table at their 27 Nm limit for 0.5-4.7 s.
+        _clear = self.config.get('grasp_table_clearance')
+        if _clear is not None and getattr(self, 'table_z', None) is not None:
+            _drop = self.env.finger_drop_below_eef(grasp_pose[3:])
+            _min_z = self.table_z + _drop + _clear
+            print(f"[GRASP] min eef z {_min_z:.4f} = table {self.table_z:.4f} + finger drop {_drop:.4f} "
+                  f"+ clearance {_clear:.4f}", flush=True)
         if _min_z is not None and grasp_pose[2] < _min_z:
             print(f"[GRASP] advance target z {grasp_pose[2]:.4f} clamped to {_min_z:.4f}", flush=True)
             grasp_pose[2] = _min_z
