@@ -163,4 +163,6 @@ class KeypointProposer:
         for center in cluster_centers:
             dist = np.linalg.norm(candidate_keypoints - center, axis=-1)
             merged_indices.append(np.argmin(dist))
-        return merged_indices
+        # two nearby centres can share the same nearest candidate; upstream then draws it twice under
+        # two numbers on one spot (seen 2026-12-04 at bandwidth 0.03-0.04). Keep it once.
+        return list(dict.fromkeys(merged_indices))

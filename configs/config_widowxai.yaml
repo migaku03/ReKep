@@ -211,12 +211,18 @@ env:
       orientation: [ 0.3212,  0.4682,  0.6788,  0.4656]
       resolution: 480
 
-    # vlm camera
+    # vlm camera. Same orientation as the Fetch config, but moved so its optical axis hits the
+    # middle of the claw layouts (-0.12, 0.06) at 0.85x the distance: the Fetch position looked at
+    # (-0.27, 0.02) and spent the top ~40% of the image on the floor beyond the table edge. 960 px
+    # instead of 480 so a 7.9 cm cup is ~110 px wide and the 30 px number tags on 3-5 keypoints per
+    # cup do not cover each other (2026-12-04 sweep: at 480 px they overlapped). Moving or zooming
+    # the camera does not change how many keypoints survive -- that is set by keypoint_proposer.min_dist_bt_keypoints,
+    # in metres -- only whether their tags can be read.
     0:
       name: cam_0
-      position: [-0.1655,  0.0167,  1.3664]
+      position: [-0.0316,  0.0590,  1.2664]
       orientation: [ 0.0550,  0.0544,  0.7010,  0.7090]
-      resolution: 480
+      resolution: 960
       seg_instance: true  # for keypoint_proposer.segmentation=instance
 
 path_solver:
@@ -243,21 +249,30 @@ subgoal_solver:
 
 keypoint_proposer:
   num_candidates_per_mask: 5
-  min_dist_bt_keypoints: 0.06
+  # MeanShift bandwidth (upstream 0.06), scaled to the objects. Upstream's pencil holder is ~13 cm
+  # across and 12 cm tall (judged from the spread of the author's keypoints) and kept 4-5 at 0.06;
+  # a 7.9 x 4.7 cm teacup collapsed to one
+  # (so no centre between two rim points), whatever the camera. 2026-12-04 sweep, cam_0 as in env.camera,
+  # 3 seeds each: 0.04 -> cups 1-4, fruit 1; 0.035 -> cups 3-5, fruit 1-2; 0.03 -> cups 3-5,
+  # fruit 1-4, plates 3-5, boxes/tray 3-5, tags still legible at 960 px. Paper A.5 gives the value
+  # only as "88cm" in the HTML rendering (likely 8 cm; unchecked against the PDF).
+  min_dist_bt_keypoints: 0.03
   max_mask_ratio: 0.5
   n_jobs: 1  # MeanShift workers; upstream's 32 exhausts the Windows page file (keypoint_proposal.py)
   device: *device
-  # Not main's bounds. main's z floor was lowered to 0.55 so the grasp descent is not clipped (see
-  # there), and sharing it let table-height points through as candidates (on the bare table, 5-7cm
-  # from any object, then attached to the nearest one). The proposer keeps upstream's 0.698, just
-  # above the table surface (0.692 measured), which is what kept the table out of upstream's image.
-  bounds_min: [-0.45, -0.75, 0.698]
+  bounds_min: *bounds_min
   bounds_max: *bounds_max
-  # Per-object masks instead of upstream's per-category ones, and the robot's segment dropped
-  # (ReKepOGEnv.get_proposal_mask). Both only matter when the VLM path runs; hand-written programs
-  # never propose keypoints.
+  # Per-object masks instead of upstream's per-category ones, the robot's segment dropped, and the
+  # scene structure dropped by name (ReKepOGEnv.get_proposal_mask). Upstream gets the last one for
+  # free: its table appears (by eye, not measured) to fill more than max_mask_ratio of the VLM image
+  # and so is skipped, whereas here it
+  # is ~37% and gave candidates on bare table. Dropping it by segment rather than by a height floor
+  # keeps the box floor, which sits at table height (a 0.698 floor removed it; the author's own pen
+  # query also has keypoints below 0.698, so upstream never relied on one). Robot and structure
+  # removal are simulation-side corrections. Hand-written programs never propose keypoints.
   segmentation: instance
   exclude_robot: true
+  exclude_segments: [table, floor, wall, ceiling]
   seed: *seed
 
 constraint_generator:

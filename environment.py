@@ -463,7 +463,14 @@ class ReKepOGEnv:
             raise ValueError("keypoint_proposer.segmentation=instance needs seg_instance: true "
                              "on the VLM camera in env.camera")
         labels = obs['seg_instance_labels']
-        ignore = tuple(i for i, name in labels.items() if exclude_robot and name == self.robot.name)
+        # exclude_segments: name fragments of scene structure to skip, matched the way
+        # register_keypoints matches its exclude_names. Upstream needs no such list because its
+        # table fills more than max_mask_ratio of the VLM image and is skipped for that; here the
+        # table is ~37% and would otherwise yield candidates on bare table.
+        drop = [n.lower() for n in kp_config.get('exclude_segments', [])]
+        ignore = tuple(i for i, name in labels.items()
+                       if (exclude_robot and name == self.robot.name)
+                       or any(d in str(name).lower() for d in drop))
         return obs['seg_instance'], ignore
 
     def register_keypoints(self, keypoints):
