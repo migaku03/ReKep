@@ -12,7 +12,11 @@ class OGCamera:
     Defines the camera class
     """
     def __init__(self, og_env, config) -> None:
-        self.cam = insert_camera(name=config['name'], og_env=og_env, width=config['resolution'], height=config['resolution'])
+        # seg_instance is opt-in per camera: cam_1 is read every step for the video, and an extra
+        # modality there would be remapped on every one of those reads for nothing.
+        self.seg_instance = bool(config.get('seg_instance', False))
+        self.cam = insert_camera(name=config['name'], og_env=og_env, width=config['resolution'], height=config['resolution'],
+                                 seg_instance=self.seg_instance)
         self.cam.set_position_orientation(config['position'], config['orientation'])
         self.intrinsics = get_cam_intrinsics(self.cam)
         self.extrinsics = get_cam_extrinsics(self.cam)
@@ -35,6 +39,11 @@ class OGCamera:
         ret["depth"] = _to_numpy(obs[0]["depth_linear"])  # H, W
         ret["points"] = pixel_to_3d_points(ret["depth"], self.intrinsics, self.extrinsics)  # H, W, 3
         ret["seg"] = _to_numpy(obs[0]["seg_semantic"])  # H, W
+        if self.seg_instance:
+            # one id per object (seg_semantic gives one per category, so two teacups share a mask);
+            # obs[1] maps each id to the object's name
+            ret["seg_instance"] = _to_numpy(obs[0]["seg_instance"])  # H, W
+            ret["seg_instance_labels"] = {int(k): v for k, v in obs[1]["seg_instance"].items()}
         ret["intrinsic"] = self.intrinsics
         ret["extrinsic"] = self.extrinsics
         return ret
@@ -50,14 +59,15 @@ class OGCamera:
         obs = self.cam.get_obs()
         return _to_numpy(obs[0]["rgb"])[:, :, :3]
 
-def insert_camera(name, og_env, width=480, height=480):
+def insert_camera(name, og_env, width=480, height=480, seg_instance=False):
+    modalities = ["rgb", "depth_linear", "seg_semantic"] + (["seg_instance"] if seg_instance else [])
     try:
         cam = VisionSensor(
             prim_path=f"/World/{name}",
             name=name,
             image_width=width,
             image_height=height,
-            modalities=["rgb", "depth_linear", "seg_semantic"]
+            modalities=modalities
         )
     except TypeError:
         cam = VisionSensor(
@@ -65,7 +75,7 @@ def insert_camera(name, og_env, width=480, height=480):
             name=name,
             image_width=width,
             image_height=height,
-            modalities=["rgb", "depth_linear", "seg_semantic"]
+            modalities=modalities
         )
     
     try:

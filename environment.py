@@ -436,6 +436,36 @@ class ReKepOGEnv:
             self.last_cam_obs[cam_id] = self.cams[cam_id].get_obs()  # each containing rgb, depth, points, seg
         return self.last_cam_obs
     
+    def get_proposal_mask(self, obs, kp_config):
+        """Segmentation for KeypointProposer and the segment ids it should skip.
+
+        Upstream hands the proposer seg_semantic, one id per *category*. Its pen scene has one
+        object per category, so that equals per-object masks; the claw scenes do not (red_cup and
+        blue_cup are both "teacup", and so on), and a shared mask spreads one object's candidates
+        over two. The paper's real system takes masks from SAM, which separates objects, so
+        keypoint_proposer.segmentation=instance is the closer match (needs seg_instance: true on
+        the VLM camera). exclude_robot drops the robot's segment: upstream's Fetch sits outside the
+        workspace bounds and never yields candidates, but this WidowX stands on the table inside
+        them. That exclusion is a simulation-side correction; the paper does not say how its real
+        system keeps the arm out of the proposal.
+        """
+        segmentation = kp_config.get('segmentation', 'semantic')
+        exclude_robot = kp_config.get('exclude_robot', False)
+        if segmentation == 'semantic':
+            ignore = ()
+            if exclude_robot:
+                from omnigibson.utils.constants import semantic_class_name_to_id
+                ignore = (semantic_class_name_to_id()[self.robot.category],)
+            return obs['seg'], ignore
+        if segmentation != 'instance':
+            raise ValueError(f"keypoint_proposer.segmentation must be semantic or instance, got {segmentation!r}")
+        if 'seg_instance' not in obs:
+            raise ValueError("keypoint_proposer.segmentation=instance needs seg_instance: true "
+                             "on the VLM camera in env.camera")
+        labels = obs['seg_instance_labels']
+        ignore = tuple(i for i, name in labels.items() if exclude_robot and name == self.robot.name)
+        return obs['seg_instance'], ignore
+
     def register_keypoints(self, keypoints):
         """
         Args:

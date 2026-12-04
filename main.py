@@ -117,7 +117,8 @@ class Main:
         torch.manual_seed(self.config['seed'])
         torch.cuda.manual_seed(self.config['seed'])
         # initialize keypoint proposer and constraint generator
-        self.keypoint_proposer = KeypointProposer(global_config['keypoint_proposer'])
+        self.kp_config = global_config['keypoint_proposer']
+        self.keypoint_proposer = KeypointProposer(self.kp_config)
         self.constraint_generator = ConstraintGenerator(global_config['constraint_generator'])
         # initialize environment
         self.env = ReKepOGEnv(global_config['env'], scene_file, verbose=False)
@@ -196,12 +197,12 @@ class Main:
         cam_obs = self.env.get_cam_obs()
         rgb = cam_obs[self.config['vlm_camera']]['rgb']
         points = cam_obs[self.config['vlm_camera']]['points']
-        mask = cam_obs[self.config['vlm_camera']]['seg']
+        mask, ignore_ids = self.env.get_proposal_mask(cam_obs[self.config['vlm_camera']], self.kp_config)
         # ====================================
         # = keypoint proposal and constraint generation
         # ====================================
         if rekep_program_dir is None:
-            keypoints, projected_img = self.keypoint_proposer.get_keypoints(rgb, points, mask)
+            keypoints, projected_img = self.keypoint_proposer.get_keypoints(rgb, points, mask, ignore_ids)
             print(f'{bcolors.HEADER}Got {len(keypoints)} proposed keypoints{bcolors.ENDC}')
             if self.visualize:
                 self.visualizer.show_img(projected_img)

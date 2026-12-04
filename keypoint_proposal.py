@@ -23,9 +23,9 @@ class KeypointProposer:
         torch.manual_seed(self.config['seed'])
         torch.cuda.manual_seed(self.config['seed'])
 
-    def get_keypoints(self, rgb, points, masks):
+    def get_keypoints(self, rgb, points, masks, ignore_ids=()):
         # preprocessing
-        transformed_rgb, rgb, points, masks, shape_info = self._preprocess(rgb, points, masks)
+        transformed_rgb, rgb, points, masks, shape_info = self._preprocess(rgb, points, masks, ignore_ids)
         # get features
         features_flat = self._get_features(transformed_rgb, shape_info)
         # for each mask, cluster in feature space to get meaningful regions, and uske their centers as keypoint candidates
@@ -49,9 +49,10 @@ class KeypointProposer:
         projected = self._project_keypoints_to_img(rgb, candidate_pixels, candidate_rigid_group_ids, masks, features_flat)
         return candidate_keypoints, projected
 
-    def _preprocess(self, rgb, points, masks):
-        # convert masks to binary masks
-        masks = [masks == uid for uid in np.unique(masks)]
+    def _preprocess(self, rgb, points, masks, ignore_ids=()):
+        # convert masks to binary masks; ignore_ids drops whole segments (the robot, in the claw
+        # scenes) before any candidate is drawn from them
+        masks = [masks == uid for uid in np.unique(masks) if uid not in ignore_ids]
         # ensure input shape is compatible with dinov2
         H, W, _ = rgb.shape
         patch_h = int(H // self.patch_size)

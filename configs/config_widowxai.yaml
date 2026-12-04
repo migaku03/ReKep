@@ -217,6 +217,7 @@ env:
       position: [-0.1655,  0.0167,  1.3664]
       orientation: [ 0.0550,  0.0544,  0.7010,  0.7090]
       resolution: 480
+      seg_instance: true  # for keypoint_proposer.segmentation=instance
 
 path_solver:
   opt_pos_step_size: 0.20
@@ -246,8 +247,17 @@ keypoint_proposer:
   max_mask_ratio: 0.5
   n_jobs: 1  # MeanShift workers; upstream's 32 exhausts the Windows page file (keypoint_proposal.py)
   device: *device
-  bounds_min: *bounds_min
+  # Not main's bounds. main's z floor was lowered to 0.55 so the grasp descent is not clipped (see
+  # there), and sharing it let table-height points through as candidates (on the bare table, 5-7cm
+  # from any object, then attached to the nearest one). The proposer keeps upstream's 0.698, just
+  # above the table surface (0.692 measured), which is what kept the table out of upstream's image.
+  bounds_min: [-0.45, -0.75, 0.698]
   bounds_max: *bounds_max
+  # Per-object masks instead of upstream's per-category ones, and the robot's segment dropped
+  # (ReKepOGEnv.get_proposal_mask). Both only matter when the VLM path runs; hand-written programs
+  # never propose keypoints.
+  segmentation: instance
+  exclude_robot: true
   seed: *seed
 
 constraint_generator:

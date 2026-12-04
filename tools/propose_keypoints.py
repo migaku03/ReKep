@@ -107,16 +107,24 @@ def main(args):
     cam_id = cfg['main']['vlm_camera']
     rgb = cam_obs[cam_id]['rgb']
     points = cam_obs[cam_id]['points']
-    mask = cam_obs[cam_id]['seg']
+    mask, ignore_ids = env.get_proposal_mask(cam_obs[cam_id], kp_cfg)
     print(f"[phase1] rgb {rgb.shape} {rgb.dtype} | points {points.shape} | "
-          f"seg {mask.shape} with {len(np.unique(mask))} distinct ids", flush=True)
+          f"seg ({kp_cfg.get('segmentation', 'semantic')}) {mask.shape} with "
+          f"{len(np.unique(mask))} distinct ids, ignoring {list(ignore_ids)}", flush=True)
+    labels = cam_obs[cam_id].get('seg_instance_labels')
+    if labels and kp_cfg.get('segmentation') == 'instance':
+        for uid in np.unique(mask):
+            print(f"[phase1]   segment {int(uid):>4} {labels.get(int(uid), '?'):<24} "
+                  f"{np.mean(mask == uid) * 100:5.1f}% of image"
+                  f"{'  (ignored)' if uid in ignore_ids else ''}", flush=True)
 
-    keypoints, projected = proposer.get_keypoints(rgb, points, mask)
+    keypoints, projected = proposer.get_keypoints(rgb, points, mask, ignore_ids)
     keypoints = np.asarray(keypoints)
     print(f"[phase1] {len(keypoints)} keypoints proposed", flush=True)
 
-    bounds_min = np.array(cfg['main']['bounds_min'])
-    bounds_max = np.array(cfg['main']['bounds_max'])
+    # the proposer's own bounds: in config_widowxai.yaml they differ from main's (see there)
+    bounds_min = np.array(kp_cfg['bounds_min'])
+    bounds_max = np.array(kp_cfg['bounds_max'])
     rows = describe_keypoints(env, keypoints, bounds_min, bounds_max)
 
     out_dir = args.out or os.path.join(
@@ -129,9 +137,10 @@ def main(args):
         json.dump({'init_keypoint_positions': keypoints.tolist(),
                    'num_keypoints': int(len(keypoints)),
                    'scene_file': args.scene_file,
-                   'keypoint_proposer': {k: kp_cfg[k] for k in
+                   'keypoint_proposer': {k: kp_cfg.get(k) for k in
                                          ('num_candidates_per_mask', 'min_dist_bt_keypoints',
-                                          'max_mask_ratio')},
+                                          'max_mask_ratio', 'segmentation', 'exclude_robot',
+                                          'bounds_min', 'bounds_max')},
                    'appearance_overrides': overrides,
                    'keypoint_details': rows}, f, indent=2)
     comparison = write_comparison(projected_bgr, out_dir)
