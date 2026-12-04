@@ -953,9 +953,9 @@ class ReKepOGEnv:
             action[self.gripper_action_idx] = self.last_og_gripper_action
             self._step(action=action)
         if not reached:
-            print(f'{bcolors.WARNING}[environment.py | {get_clock_time()}] OSC pose not reached after '
+            print(f'{bcolors.WARNING}[environment.py | {get_clock_time()}] pose not reached after '
                   f'{max_steps} steps (pos_error: {pos_error.round(4)}, rot_error: '
-                  f'{np.rad2deg(rot_error).round(4)}) [paper execution]{bcolors.ENDC}', flush=True)
+                  f'{np.rad2deg(rot_error).round(4)}) [paper execution: DLS IK joint targets, not OSC]{bcolors.ENDC}', flush=True)
 
     def _command_ik_local(self, pose):
         """One control step: IK seeded from the current joints, sent as the joint target."""
@@ -1159,6 +1159,39 @@ class ReKepOGEnv:
         arm = self.robot.default_arm
         held = self.robot._ag_obj_in_hand[arm]
         prev = getattr(self, '_filtered_obj', None)
+        if os.environ.get('REKEP_FILTER_DEBUG') and prev is not None and (
+                self.step_counter % 5 == 0 or held is None or os.environ.get('REKEP_FILTER_DEBUG') == '2'):
+            # Does the filter take effect? A filtered pair must not report contacts. Also what
+            # else the filtered (held / just released) object touches, and where it is.
+            hits, other = set(), set()
+            for fl in self.robot.finger_links[arm]:
+                for c in fl.contact_list():
+                    for b in (str(c.body0), str(c.body1)):
+                        if b.startswith(prev.prim_path):
+                            hits.add(f"{fl.prim_path.split('/')[-1]}<->{b.split('/')[-1]}")
+            for link in prev.links.values():
+                for c in link.contact_list():
+                    for b in (str(c.body0), str(c.body1)):
+                        if not b.startswith(prev.prim_path):
+                            other.add('/'.join(b.split('/')[-2:]))
+            lo, hi = (T.to_numpy(v) for v in prev.aabb)
+            vl = T.to_numpy(prev.get_linear_velocity()); va = T.to_numpy(prev.get_angular_velocity())
+            print(f"[FILTER DEBUG step {self.step_counter}] |v|={np.linalg.norm(vl):.2f} v={np.round(vl, 2).tolist()} "
+                  f"|w|={np.linalg.norm(va):.1f} rad/s held={held.name if held is not None else '-'} "
+                  f"filtered={prev.name} finger<->filtered contacts={sorted(hits) if hits else 'NONE'} "
+                  f"{prev.name} contacts={sorted(other) if other else 'NONE'} "
+                  f"aabb lo={np.round(lo, 3).tolist()} hi={np.round(hi, 3).tolist()}",
+                  flush=True)
+        if prev is not None and held is None and not getattr(self, '_release_pose_logged', False):
+            # the released object's state on its first free step, so a drop can be replayed
+            # without the robot (tools/check_drop.py --replay)
+            self._release_pose_logged = True
+            pq = [T.to_numpy(v) for v in prev.get_position_orientation()]
+            print(f"[RELEASE POSE] step {self.step_counter} {prev.name} pos={np.round(pq[0], 5).tolist()} "
+                  f"quat={np.round(pq[1], 5).tolist()} v={np.round(T.to_numpy(prev.get_linear_velocity()), 4).tolist()} "
+                  f"w={np.round(T.to_numpy(prev.get_angular_velocity()), 4).tolist()}", flush=True)
+        if held is not None:
+            self._release_pose_logged = False
         if held is prev:
             return
         fingers = list(self.robot.finger_links[arm])
@@ -1166,12 +1199,31 @@ class ReKepOGEnv:
             # Released: restore only once the fingers are clear of it. Restoring at the moment of
             # release, with the fingers still inside its collision hull, flung the cup off the
             # table onto the floor 82 cm away (scene_checks/runs/cups_red_cup_E5, 2026-12-02).
+            # The eef point alone is not enough: J1 (2026-12-03) restored with the eef 1.3 cm off
+            # the bouncing cup's AABB and the finger bodies still in it -- the arm jumped 4 cm and
+            # the cup was thrown 1.9 m. Require every finger link's AABB to be clear of it.
             if held is None:
                 ee = T.to_numpy(self.robot.get_eef_position())
                 lo, hi = (T.to_numpy(v) for v in prev.aabb)
-                dx = np.maximum(np.maximum(lo - ee, ee - hi), 0.0)
-                if np.linalg.norm(dx) < 0.05:
+                gap_ee = float(np.linalg.norm(np.maximum(np.maximum(lo - ee, ee - hi), 0.0)))
+                gap_f = min(float(np.linalg.norm(np.maximum(np.maximum(lo - T.to_numpy(fl.aabb[1]),
+                                                                       T.to_numpy(fl.aabb[0]) - hi), 0.0)))
+                            for fl in fingers)
+                if gap_ee < 0.05 or gap_f < 0.02:
                     return   # still too close; check again next step
+                print(f"[GRASP FILTER] step {self.step_counter}: clear of {prev.name} "
+                      f"(eef gap {gap_ee * 100:.1f} cm, finger AABB gap {gap_f * 100:.1f} cm)", flush=True)
+        # PhysX reads collision filter pairs only when the simulation (re)starts, so editing the
+        # USD FilteredPairsAPI while playing changes nothing. OmniGibson's own AttachedTo state
+        # does the same edit as dump_state -> stop -> edit -> play -> load_state
+        # (omnigibson/object_states/attached_to.py _disable_collision_between_child_and_parent);
+        # follow it. Without this, finger<->cup contacts were still reported while "filtered"
+        # (scene_checks/runs/cups_red_cup_G2 step 629, 2026-12-03).
+        restart = self.config.get('filter_restart_sim', True) and og.sim.is_playing()
+        if restart:
+            state = og.sim.dump_state()
+            og.sim.stop()
+        if prev is not None:
             for fl in fingers:
                 for link in prev.links.values():
                     fl.remove_filtered_collision_pair(prim=link)
@@ -1181,6 +1233,9 @@ class ReKepOGEnv:
                 for link in held.links.values():
                     fl.add_filtered_collision_pair(prim=link)
             print(f"[GRASP FILTER] step {self.step_counter}: collisions fingers<->{held.name} filtered", flush=True)
+        if restart:
+            og.sim.play()
+            og.sim.load_state(state)
         self._filtered_obj = held
 
     def _log_trajectory(self):
@@ -1196,12 +1251,16 @@ class ReKepOGEnv:
         gidx = T.to_numpy(self.robot.gripper_control_idx[arm_]).astype(int)
         if getattr(self, '_traj_file', None) is None:
             self._traj_file = open(path, 'w')
+            # also track the task objects and containers, to tell when a container was pushed
+            self._traj_objs = [o for o in self.og_env.scene.objects
+                               if o.name in ('box', 'tray', 'red_cup', 'black_plate', 'large_plate')]
             n = len(aidx)
             self._traj_file.write('step,ee_x,ee_y,ee_z,' + ','.join(f'q{i}' for i in range(n)) + ','
                                   + ','.join(f'qcmd{i}' for i in range(n)) + ','
                                   + ','.join(f'eff{i}' for i in range(n)) + ','
                                   + ','.join(f'finger{i}' for i in range(len(gidx))) + ','
-                                  + ','.join(f'finger_eff{i}' for i in range(len(gidx))) + ',held\n')
+                                  + ','.join(f'finger_eff{i}' for i in range(len(gidx))) + ',held'
+                                  + ''.join(f',{o.name}_{c}' for o in self._traj_objs for c in 'xyz') + '\n')
         ee = T.to_numpy(self.robot.get_eef_position())
         q = self.get_arm_joint_postions()
         qc = self._q_cmd if getattr(self, '_q_cmd', None) is not None else np.full(len(q), np.nan)
@@ -1210,7 +1269,9 @@ class ReKepOGEnv:
         held_ = 1.0 if self.robot._ag_obj_in_hand[arm_] is not None else 0.0
         self._traj_file.write(','.join(str(round(float(v), 5)) for v in
                                        [self.step_counter, *ee, *q, *qc, *alle[aidx], *allq[gidx],
-                                        *alle[gidx], held_]) + '\n')
+                                        *alle[gidx], held_,
+                                        *[v for o in self._traj_objs
+                                          for v in T.to_numpy(o.get_position_orientation()[0])]]) + '\n')
         self._traj_file.flush()
         # When the arm leaves its command (|cmd - actual| > 0.3 rad on some joint), say what is
         # pushing it: joint efforts vs limits and every contact on the robot and the held object.

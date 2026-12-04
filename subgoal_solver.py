@@ -332,9 +332,11 @@ class SubgoalSolver:
         sol = np.concatenate([sol[:3], T.euler2quat(sol[3:])])
         opt_result = self._check_opt_result(opt_result, debug_dict)
         # cache opt_result for future use if successful
+        # the consistency cost's previous solution is cached under the same rule, so an
+        # unreachable or constraint-violating solution never becomes the next solve's anchor
         if opt_result.success:
             self.last_opt_result = copy.deepcopy(opt_result)
-        self.last_sol_homo = T.pose2mat([sol[:3], sol[3:]])  # for the consistency cost
+            self.last_sol_homo = T.pose2mat([sol[:3], sol[3:]])  # for the consistency cost
         return sol, debug_dict
 
     def _paper_terms(self, from_scratch):
@@ -344,5 +346,7 @@ class SubgoalSolver:
         if not cfg:
             return None
         terms = dict(cfg)
-        terms['prev_homo'] = None if from_scratch else getattr(self, 'last_sol_homo', None)
+        if from_scratch:  # forget the previous stage's solution, so a stage whose solves all
+            self.last_sol_homo = None  # fail does not keep pulling towards it
+        terms['prev_homo'] = getattr(self, 'last_sol_homo', None)
         return terms

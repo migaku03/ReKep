@@ -44,7 +44,7 @@ REKEP_PAPER = {
         'max_collision_points': 30,        # [paper] A.8/A.9
         'paper': {
             'ignore_radius': 0.05,         # [paper] A.9 "ignore the collision ... 5cm radius near the start and the target"
-            'table_z': 0.697,              # table top of the pen_widowxai / claw scenes (tools/check_claw_scene.py)
+            'table_z': 0.6905,             # fallback only: replaced by table_1's raycast collision surface once the scene is loaded
             'table_weight': 0.5,           # [paper] A.9 table clearance; x0.5 like path collision [scale]
             'consistency_weight': 1.0,     # [paper] A.9 consistency cost [scale]
         },
@@ -55,6 +55,27 @@ REKEP_PAPER = {
     },
 }
 
+
+
+def table_collision_top(table, n=7):
+    """Median height at which rays cast straight down over the table's footprint first hit one of
+    the table's own collision shapes (objects standing on it are looked through)."""
+    import omnigibson as og
+    lo, hi = (T.to_numpy(v) for v in table.aabb)
+    zs = []
+    for fx in np.linspace(0.1, 0.9, n):
+        for fy in np.linspace(0.1, 0.9, n):
+            hits = []
+
+            def cb(h, hits=hits):
+                if str(h.rigid_body).startswith(table.prim_path):
+                    hits.append(float(h.position[2]))
+                return True
+            og.sim.psqi.raycast_all([float(lo[0] + fx * (hi[0] - lo[0])), float(lo[1] + fy * (hi[1] - lo[1])),
+                                     float(hi[2]) + 0.5], [0.0, 0.0, -1.0], float(hi[2] - lo[2]) + 0.5, cb)
+            if hits:
+                zs.append(max(hits))
+    return float(np.median(zs)) if zs else None
 
 class Main:
     def __init__(self, scene_file, visualize=False, config_path="./configs/config.yaml",
@@ -80,6 +101,9 @@ class Main:
         # --ik_max_joint_jump: see environment.py _solve_joint_target
         if ik_max_joint_jump is not None:
             global_config['env']['ik_max_joint_jump'] = ik_max_joint_jump
+            if rekep_paper:
+                print(f'{bcolors.WARNING}[CONFIG] --ik_max_joint_jump has no effect with --rekep_paper '
+                      f'(paper execution does not use _solve_joint_target){bcolors.ENDC}', flush=True)
         # --path_collision_margin / --subgoal_collision_margin override the config for one run
         for key, margin in zip(('path_solver', 'subgoal_solver'), collision_margins):
             if margin is not None:
@@ -116,6 +140,19 @@ class Main:
         # will actually be commanded. Only set where measured; Fetch keeps its old behaviour.
         if getattr(self.env, 'joint_space_execution', False):
             ik_solver.eef_to_link = self.env.eef_to_ik_link
+        # the path cost's table plane is the loaded scene's table top as PhysX sees it: rays cast
+        # straight down onto table_1's collision shapes (0.6905 in the claw scenes). The table's
+        # AABB top (0.697) is its visual mesh, 6.5 mm above the surface objects actually rest on.
+        table = self.env.og_env.scene.object_registry("name", "table_1")
+        paper_path = global_config['path_solver'].get('paper')
+        set_keys = {spec.split('=', 1)[0] for spec in (overrides or [])}
+        if (paper_path is not None and 'table_z' in paper_path and table is not None
+                and 'path_solver.paper.table_z' not in set_keys):  # an explicit --set wins
+            surf, src = table_collision_top(table), 'table_1 collision surface, raycast median'
+            if surf is None:
+                surf, src = float(T.to_numpy(table.aabb[1])[2]), 'table_1 AABB top (raycast found nothing)'
+            paper_path['table_z'] = surf
+            print(f"[CONFIG] path_solver.paper.table_z = {surf:.4f} ({src})", flush=True)
         # initialize solvers
         self.subgoal_solver = SubgoalSolver(global_config['subgoal_solver'], ik_solver, self.env.reset_joint_pos)
         self.path_solver = PathSolver(global_config['path_solver'], ik_solver, self.env.reset_joint_pos)
@@ -123,8 +160,30 @@ class Main:
         if self.visualize:
             self.visualizer = Visualizer(global_config['visualizer'], self.env)
 
-    def perform_task(self, instruction, rekep_program_dir=None, disturbance_seq=None):
+    def perform_task(self, instruction, rekep_program_dir=None, disturbance_seq=None, obj_offsets=None):
         self.env.reset()
+        # --obj_offset NAME:DX,DY: slide an object across the table after reset (trial-to-trial
+        # variation; identical starts give identical runs). Cached keypoints inside the object's
+        # starting AABB are shifted with it in _execute.
+        self._obj_offsets = []
+        for spec in (obj_offsets or []):
+            import omnigibson as og
+            import torch as th
+            name, d = spec.split(':', 1)
+            dx, dy = (float(v) for v in d.split(','))
+            o = self.env.og_env.scene.object_registry("name", name)
+            assert o is not None, f'--obj_offset: no object named {name}'
+            lo, hi = (T.to_numpy(v).copy() for v in o.aabb)
+            pos, quat = o.get_position_orientation()
+            pos = T.to_numpy(pos).copy(); pos[0] += dx; pos[1] += dy
+            o.set_position_orientation(position=th.tensor(pos, dtype=th.float32), orientation=quat)
+            o.set_linear_velocity(th.zeros(3)); o.set_angular_velocity(th.zeros(3))
+            for _ in range(10):
+                og.sim.step()
+            moved = T.to_numpy(o.get_position_orientation()[0]) - (pos - np.array([dx, dy, 0.0]))
+            print(f"[OBJ OFFSET] {name} shifted by ({dx:+.3f}, {dy:+.3f}); settled displacement "
+                  f"{np.round(moved, 4).tolist()}", flush=True)
+            self._obj_offsets.append((name, lo, hi, np.array([dx, dy, 0.0])))
         # the pen lies flat after reset, so its longest AABB axis is its length (_report_outcome)
         _pen = self.env.og_env.scene.object_registry("name", "pen_1")
         if _pen is not None:
@@ -230,7 +289,17 @@ class Main:
         print(f"[OUTCOME]   centred  (xy centre inside {target.name} footprint): {centred}", flush=True)
         print(f"[OUTCOME]   resting  (bottom {o_lo[2]:.4f} <= top {t_hi[2]:.4f} + 0.03): {resting}", flush=True)
         print(f"[OUTCOME]   released (not in the gripper): {released}", flush=True)
-        ok = centred and resting and released
+        # the target must still be where it started: G1 (2026-12-03) passed the three checks above
+        # with the box stood on its end (z extent 6 cm -> 33 cm) by a cup thrown at release
+        undisturbed = True
+        if getattr(self, '_target_aabb0', None) is not None:
+            t0_lo, t0_hi = self._target_aabb0
+            moved = np.linalg.norm((t_lo + t_hi) / 2 - (t0_lo + t0_hi) / 2)
+            resized = np.max(np.abs((t_hi - t_lo) - (t0_hi - t0_lo)))
+            undisturbed = bool(moved <= 0.02 and resized <= 0.01)
+            print(f"[OUTCOME]   undisturbed ({target.name} centre moved {moved * 100:.2f} cm <= 2, "
+                  f"extent changed {resized * 100:.2f} cm <= 1): {undisturbed}", flush=True)
+        ok = centred and resting and released and undisturbed
         colour = bcolors.OKGREEN if ok else bcolors.FAIL
         print(f"{colour}[OUTCOME] {'SUCCESS' if ok else 'FAILURE'}{bcolors.ENDC}", flush=True)
 
@@ -270,7 +339,19 @@ class Main:
         self.applied_disturbance = {stage: False for stage in range(1, self.program_info['num_stages'] + 1)}
         self.env.rim_grasp = bool(self.program_info.get('grasp_jaw_radial', False))
         # register keypoints to be tracked
-        self.env.register_keypoints(self.program_info['init_keypoint_positions'])
+        kps = np.array(self.program_info['init_keypoint_positions'], dtype=float)
+        for name, lo, hi, delta in getattr(self, '_obj_offsets', []):
+            inside = np.all((kps >= lo - 0.015) & (kps <= hi + 0.015), axis=1)
+            kps[inside] += delta
+            print(f"[OBJ OFFSET] keypoints {np.flatnonzero(inside).tolist()} moved with {name}", flush=True)
+        # register_keypoints snaps each keypoint to the nearest of trimesh.sample(1000) surface points,
+        # and trimesh draws them from the global numpy RNG when no seed is given. Re-seed here so the
+        # snapped keypoints (and hence the grasp) do not depend on how many random numbers earlier,
+        # unrelated code happened to draw (a raycast for table_z shifted them by up to 1.2 cm,
+        # cups_red_cup_V1 vs W1, 2026-12-04).
+        np.random.seed(self.config['seed'])
+        self.env.register_keypoints(kps.tolist() if getattr(self, '_obj_offsets', []) else
+                                    self.program_info['init_keypoint_positions'])
         # load constraints
         self.constraint_fns = dict()
         for stage in range(1, self.program_info['num_stages'] + 1):  # stage starts with 1
@@ -284,6 +365,11 @@ class Main:
         # bookkeeping of which keypoints can be moved in the optimization
         self.keypoint_movable_mask = np.zeros(self.program_info['num_keypoints'] + 1, dtype=bool)
         self.keypoint_movable_mask[0] = True  # first keypoint is always the ee, so it's movable
+
+        # the target container's starting AABB, so the outcome can say whether it was knocked over
+        spec = self.program_info.get('outcome')
+        tgt = self.env.og_env.scene.object_registry("name", spec['target']) if spec else None
+        self._target_aabb0 = tuple(T.to_numpy(v).copy() for v in tgt.aabb) if tgt is not None else None
 
         # main loop
         self.last_sim_step_counter = -np.inf
@@ -576,10 +662,13 @@ if __name__ == "__main__":
     parser.add_argument('--ik_max_joint_jump', type=float, default=None,
                         help='rad; with joint-space execution, do not switch arm configuration '
                              'between waypoints when that would move a joint further than this '
-                             '(default: off)')
+                             '(default: off). No effect with --rekep_paper: paper execution solves '
+                             'DLS IK from the current joints and never calls _solve_joint_target')
     parser.add_argument('--set', action='append', default=[], metavar='SECTION.KEY=VALUE',
                         help='override one config value for this run (YAML value), e.g. '
                              '--set main.grasp_min_eef_z=0.70 --set subgoal_solver.paper.consistency_weight=5')
+    parser.add_argument('--obj_offset', action='append', default=[], metavar='NAME:DX,DY',
+                        help='after reset, slide object NAME by (DX, DY) m on the table; cached keypoints on it move too')
     parser.add_argument('--rekep_paper', action='store_true',
                         help="use the paper's real-world solver costs and execution (5mm/1deg "
                              "steps, IK from the current joints) where the demo code differs; "
@@ -722,4 +811,5 @@ if __name__ == "__main__":
                 overrides=args.set)
     main.perform_task(instruction,
                     rekep_program_dir=(args.program_dir or task['rekep_program_dir']) if args.use_cached_query else None,
-                    disturbance_seq=task.get('disturbance_seq', None) if args.apply_disturbance else None)
+                    disturbance_seq=task.get('disturbance_seq', None) if args.apply_disturbance else None,
+                    obj_offsets=args.obj_offset)

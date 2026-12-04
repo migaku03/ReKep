@@ -357,8 +357,9 @@ class PathSolver:
         # cache opt_result for future use if successful
         if opt_result.success:
             self.last_opt_result = copy.deepcopy(opt_result)
-        # previous solution for the consistency cost: the dense path just returned
-        if self.config.get('paper', {}).get('consistency_weight', 0.0) > 0:
+        # previous solution for the consistency cost: the dense path just returned, cached only
+        # on success like last_opt_result, so a failed path never becomes the next anchor
+        if opt_result.success and self.config.get('paper', {}).get('consistency_weight', 0.0) > 0:
             cps = np.concatenate([start_pose[None], sol.reshape(-1, 6), end_pose[None]], axis=0)
             cps_homo = T.convert_pose_euler2mat(cps)
             dense, _ = get_samples_jitted(cps_homo, T.convert_pose_mat2quat(cps_homo),
@@ -375,5 +376,7 @@ class PathSolver:
         if not cfg:
             return None
         terms = dict(cfg)
-        terms['prev_pos'] = None if from_scratch else getattr(self, 'last_dense_pos', None)
+        if from_scratch:  # forget the previous stage's path (see subgoal_solver._paper_terms)
+            self.last_dense_pos = None
+        terms['prev_pos'] = getattr(self, 'last_dense_pos', None)
         return terms

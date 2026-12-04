@@ -20,7 +20,7 @@
 #   apple ymhxqk: red, 7 cm        lemon bmvxas: yellow, 9 x 6 x 6 cm
 #   storage_box aqdbdu: teal open box, 20 x 20 x 14 cm (the place target)
 
-table_top_z: 0.705   # measured: pen_1 (0.91 cm thick) rests with its centre at 0.7094
+table_top_z: 0.705   # spawn reference only (objects are dropped from table_top_z + drop_clearance and settle). The table's collision surface is 0.6905 (raycast, tools/check_drop.py --measure); its AABB top 0.697 is the visual mesh. Earlier note: pen_1 (0.91 cm thick) rests with its centre at 0.7094
 drop_clearance: 0.01 # extra gap between the object's bottom and the table top at spawn
 
 # Where things can go (measured with tools/check_claw_scene.py on the first layout):
