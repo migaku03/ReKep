@@ -10,11 +10,13 @@ pip_*log.txt
 .vscode/
 videos/
 
-# tools/propose_keypoints.py output: one directory per run, regenerable for free
+# tools/propose_keypoints.py / tools/sweep_keypoints.py output: regenerable for free
 keypoint_proposals/
+keypoint_sweeps/
 
 # vlm_query/ is deliberately NOT ignored, but it is not a dumping ground either: each query
-# directory carries a ~208 KB query_img.png, so add one only when the run is worth keeping --
+# directory carries a query_img.png (~208 KB at 480 px; ~0.7 MB since cam_0 went to 960 px in
+# config_widowxai.yaml on 2026-12-04), so add one only when the run is worth keeping --
 # a paid response whose content some conclusion rests on, or a constraint set something was
 # actually executed against. Plumbing rehearsals that nothing cites can be deleted instead.
 # (Copies of one proposal image cost nothing extra, since git stores blobs by content; a *new*
