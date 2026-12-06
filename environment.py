@@ -29,6 +29,13 @@ from omnigibson.controllers.controller_base import ControlType, BaseController
 
 # Don't use GPU dynamics and use flatcache for performance boost
 gm.USE_GPU_DYNAMICS = True
+# REKEP_GPU_DYNAMICS=0 runs PhysX on the CPU instead (OmniGibson's own default; GPU dynamics is only
+# needed for particles / cloth, which no ReKep task here uses). Simulation-only workaround, off by
+# default: on this laptop (RTX 5070 Laptop, driver 580.88) GPU PhysX intermittently dies mid-run with
+# CUDA error 700 and an nvlddmkm "Graphics Exception" (Xid 13) -- 4 runs 11/30-12/03, 4 runs on 12/06.
+if os.environ.get('REKEP_GPU_DYNAMICS', '1') == '0':
+    gm.USE_GPU_DYNAMICS = False
+    print('[environment.py] REKEP_GPU_DYNAMICS=0: PhysX on the CPU (simulation-only workaround)', flush=True)
 gm.ENABLE_FLATCACHE = False
 
 # some customization to the OG functions

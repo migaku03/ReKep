@@ -547,7 +547,7 @@
                 "red_pepper": {
                     "root_link": {
                         "pos": [
-                            -0.15,
+                            -0.17,
                             -0.03,
                             0.7492513084411621
                         ],
@@ -575,7 +575,7 @@
                     "root_link": {
                         "pos": [
                             -0.15,
-                            0.11,
+                            0.09,
                             0.747246337890625
                         ],
                         "ori": [
@@ -598,12 +598,12 @@
                     "joints": {},
                     "non_kin": {}
                 },
-                "box": {
+                "bowl": {
                     "root_link": {
                         "pos": [
                             -0.17,
                             0.29,
-                            0.7867000846862793
+                            0.7475502185821533
                         ],
                         "ori": [
                             0.0,
@@ -1049,14 +1049,14 @@
                     ]
                 }
             },
-            "box": {
+            "bowl": {
                 "class_module": "omnigibson.objects.dataset_object",
                 "class_name": "DatasetObject",
                 "args": {
-                    "name": "box",
-                    "prim_path": "/World/box",
-                    "category": "storage_box",
-                    "model": "aqdbdu",
+                    "name": "bowl",
+                    "prim_path": "/World/bowl",
+                    "category": "bowl",
+                    "model": "jpvcjv",
                     "scale": [
                         1.0,
                         1.0,
@@ -1065,5 +1065,6 @@
                 }
             }
         }
-    }
+    },
+    "appearance_overrides": {}
 }

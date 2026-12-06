@@ -1,0 +1,32 @@
+{
+ "init_keypoint_positions": [
+  [
+   -0.28,
+   0.05,
+   0.763
+  ],
+  [
+   -0.13,
+   0.26,
+   0.697
+  ]
+ ],
+ "num_keypoints": 2,
+ "num_stages": 3,
+ "grasp_keypoints": [
+  0,
+  -1,
+  -1
+ ],
+ "release_keypoints": [
+  -1,
+  -1,
+  0
+ ],
+ "outcome": {
+  "object": "tennis_ball",
+  "target": "box"
+ },
+ "instruction": "put the tennis ball in the box",
+ "note": "hand-written (condition B), tools/make_claw_programs.py"
+}

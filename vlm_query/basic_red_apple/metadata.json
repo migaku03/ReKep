@@ -1,0 +1,32 @@
+{
+ "init_keypoint_positions": [
+  [
+   -0.28,
+   0.04,
+   0.7643
+  ],
+  [
+   -0.17,
+   0.29,
+   0.697
+  ]
+ ],
+ "num_keypoints": 2,
+ "num_stages": 3,
+ "grasp_keypoints": [
+  0,
+  -1,
+  -1
+ ],
+ "release_keypoints": [
+  -1,
+  -1,
+  0
+ ],
+ "outcome": {
+  "object": "red_apple",
+  "target": "bowl"
+ },
+ "instruction": "put the red apple in the bowl",
+ "note": "hand-written (condition B), tools/make_claw_programs.py"
+}

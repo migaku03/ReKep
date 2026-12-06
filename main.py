@@ -832,6 +832,18 @@ if __name__ == "__main__":
             'program_meta': {'grasp_jaw_radial': True},
             'rekep_program_dir': './vlm_query/plates_black_plate',
             },
+        # fruit and vegetables into a low bowl: solid, no rim, so the default top-down grasp (no grasp_jaw_radial)
+        'basic': {
+            'scene_file': './configs/og_scene_file_claw_basic.json',
+            'instruction': 'put the red pepper in the bowl',
+            'rekep_program_dir': './vlm_query/basic_red_pepper',
+            },
+        # toys: letter blocks and balls into the toy box, top-down grasp like 'basic'
+        'toys': {
+            'scene_file': './configs/og_scene_file_claw_toys.json',
+            'instruction': 'put the red block in the box',
+            'rekep_program_dir': './vlm_query/toys_red_block',
+            },
     }
     task = task_list[args.task]
     scene_file = task['scene_file']

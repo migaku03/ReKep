@@ -1,0 +1,7 @@
+def stage3_subgoal_constraint1(end_effector, keypoints):
+    """The tennis ball (its top centre, keypoint 0) is over the centre of the box (keypoint 1)."""
+    return np.linalg.norm(keypoints[0][:2] - keypoints[1][:2])
+
+def stage3_subgoal_constraint2(end_effector, keypoints):
+    """The top of the tennis ball is at z = 0.8725 m, i.e. its bottom 2 cm above the top of the box; it is dropped from there."""
+    return abs(keypoints[0][2] - 0.8725)

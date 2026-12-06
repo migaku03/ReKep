@@ -18,7 +18,8 @@
 # anything to be grasped must be well under that) and by the colour of their diffuse texture.
 #   bell_pepper ukkycp / ggurxn / ihctxa: the same 9 x 7 x 6.5 cm mesh in red / orange / yellow
 #   apple ymhxqk: red, 7 cm        lemon bmvxas: yellow, 9 x 6 x 6 cm
-#   storage_box aqdbdu: teal open box, 20 x 20 x 14 cm (the place target)
+#   storage_box aqdbdu: teal open box, 20 x 20 x 14 cm (the first target; too tall, see basic)
+#   bowl jpvcjv: speckled stone bowl, 20 x 20 x 7 cm (basic's target since 2026-12-06)
 
 table_top_z: 0.705   # spawn reference only (objects are dropped from table_top_z + drop_clearance and settle). The table's collision surface is 0.6905 (raycast, tools/check_drop.py --measure); its AABB top 0.697 is the visual mesh. Earlier note: pen_1 (0.91 cm thick) rests with its centre at 0.7094
 drop_clearance: 0.01 # extra gap between the object's bottom and the table top at spawn
@@ -34,15 +35,22 @@ scenes:
   basic:
     description: >-
       Two peppers that differ only in colour (red, yellow), plus a red apple and a yellow lemon
-      that share a colour with one pepper each but differ in shape. Target: the teal box.
+      that share a colour with one pepper each but differ in shape. Target: a low stone bowl.
       (An orange pepper, bell_pepper/ggurxn, was dropped from the first layout: with five objects
       there was no spacing left outside the arm's parking area.)
+      2026-12-06, after the first runs with the robot (basic_*_H1, docs/scenes_2026-12-06.md):
+      - target was the teal storage_box/aqdbdu (20 x 20 x 14 cm). Its 14 cm walls put the carry
+        height at ~0.95 m, where the wrist twisted and the arm ran away (lemon_P1), and the fingers
+        caught its rim while grasping the lemon (lemon_H1). Now bowl/jpvcjv, same footprint, 7 cm.
+      - red_pepper -0.15 -> -0.17 in x: at -0.15 the first grasp pose did not converge (4 cm off,
+        23 deg tilt) and the fingers pushed the pepper 18 cm; 2 cm further it was grasped first time.
+      - lemon 0.11 -> 0.09 in y: 2 cm further from the target's wall.
     objects:
       - {name: yellow_pepper, category: bell_pepper, model: ihctxa, xy: [-0.28, -0.10]}
       - {name: red_apple,     category: apple,       model: ymhxqk, xy: [-0.28,  0.04]}
-      - {name: red_pepper,    category: bell_pepper, model: ukkycp, xy: [-0.15, -0.03]}
-      - {name: lemon,         category: lemon,       model: bmvxas, xy: [-0.15,  0.11]}
-      - {name: box,           category: storage_box, model: aqdbdu, xy: [-0.17,  0.29]}
+      - {name: red_pepper,    category: bell_pepper, model: ukkycp, xy: [-0.17, -0.03]}
+      - {name: lemon,         category: lemon,       model: bmvxas, xy: [-0.15,  0.09]}
+      - {name: bowl,          category: bowl,        model: jpvcjv, xy: [-0.17,  0.29]}
 
   tableware:
     description: >-
@@ -101,3 +109,22 @@ scenes:
       - {name: white_plate, category: plate, model: uumkbl, xy: [-0.30,  0.14]}
       - {name: black_plate, category: plate, model: uumkbl, xy: [-0.10,  0.00], texture: white, tint: [0.06, 0.06, 0.06]}
       - {name: tray,        category: tray,  model: zsddtq, xy: [-0.035, 0.245]}
+
+  toys:
+    description: >-
+      Tidying up toys: two wooden letter blocks tinted red and yellow (same shape, colour differs),
+      a yellow tennis ball (same colour as the yellow block, shape differs) and a white baseball
+      (same shape as the tennis ball, colour differs). Target: the toy box, picked up from above.
+      (2026-12-06. toy_dice models are alphabet blocks, 4.1 cm; scaled 1.5x to 6.2 cm so they read
+      at cam_0's resolution and still fit the 8.5 cm jaws. From above their wood top face looks the
+      same on every model, hence the tint. preview: scene_checks/preview_toys_{a,b,c}.png)
+    objects:
+      - {name: red_block,    category: toy_dice,    model: hbkqqp, xy: [-0.28, -0.10], scale: [1.5, 1.5, 1.5], tint: [0.85, 0.15, 0.12]}
+      - {name: yellow_block, category: toy_dice,    model: gcevml, xy: [-0.15, -0.02], scale: [1.5, 1.5, 1.5], tint: [0.95, 0.80, 0.15]}
+      - {name: tennis_ball,  category: tennis_ball, model: rgekxe, xy: [-0.28,  0.05]}   # 6.7 cm
+      # baseball scaled 0.9 (7.3 -> 6.6 cm, the tennis ball's size): at 7.3 cm the jaws (8.8 cm open) had
+      # 7 mm to spare a side, came down on the upper half and rolled it away twice (toys_baseball_H1)
+      - {name: baseball,     category: baseball,    model: zanmar, xy: [-0.12,  0.08], scale: [0.9, 0.9, 0.9]}
+      # toy_box/aviadj: light grey open box, 19 x 29 x 9 cm by its metadata (11 cm as rendered),
+      # turned 90 deg so its long side runs along x and the box clears the objects in y
+      - {name: box,          category: toy_box,     model: aviadj, xy: [-0.13,  0.26], ori: [0.0, 0.0, 0.7071068, 0.7071068]}

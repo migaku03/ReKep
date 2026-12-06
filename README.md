@@ -7,10 +7,11 @@
 - OpenAI のキーは `.env` に置き、コミットしない（`.gitignore` 済み）
 - 演習の資料は [exercise/](exercise/)：[講義の概要](exercise/README.md)、[開発計画・ToDo](exercise/PLAN.md)（案）、キャッチアップガイド（`exercise/rekep_catchup.html`）
 
-## クレーンゲームの動かし方（2026-12-04 時点）
+## クレーンゲームの動かし方（2026-12-06 時点）
 
-手書きの制約でカップ・皿を運ぶところまでは確認済み。経緯と結果は
-[docs/experiments_2026-12-04.md](docs/experiments_2026-12-04.md)（最後の 15 回で 13 回成功、失敗 2 回は原因特定済み）。
+手書きの制約で、カップ・皿・野菜・おもちゃの 4 つの場面を運ぶところまでは確認済み。経緯と結果は
+[docs/experiments_2026-12-04.md](docs/experiments_2026-12-04.md)（カップ・皿。最後の 15 回で 13 回成功、失敗 2 回は原因特定済み）と
+[docs/scenes_2026-12-06.md](docs/scenes_2026-12-06.md)（大皿の改善、野菜・おもちゃの場面、GPU の異常と CPU への切り替え）。
 API で制約を作る経路のキーポイント提案の見直しは
 [docs/keypoint_proposal_2026-12-04.md](docs/keypoint_proposal_2026-12-04.md)。
 
@@ -35,6 +36,10 @@ COMMON="--config ./configs/config_widowxai.yaml --rekep_paper --path_collision_m
 
 - 1 回 3〜5 分、最大 8 分ほど（`timeout 480` を推奨）。
 - 毎回、最後にシミュレータを閉じるところで異常終了する（終了コード 139）。結果の判定の後なので問題ない。
+- **途中でシミュレータが `CUDA error 700` で落ちるとき**は、環境変数 `REKEP_GPU_DYNAMICS=0` を付けて物理を CPU で
+  計算する（坂本の PC では 12/6 の夕方以降、GPU の実行 11 回中 7 回が落ちた。CPU では 13 回とも落ちていない）。
+  既定は元の ReKep と同じ GPU。CPU で結果が変わらないかはカップ 3 回でしか比べていない（2 回成功・1 回失敗。
+  [docs/scenes_2026-12-06.md](docs/scenes_2026-12-06.md) §4）。シミュレーション側の補正で、論文・実機とは関係ない。
 - `REKEP_TRAJ_LOG=<csv>` を付けると毎ステップの軌跡を記録する。`python tools/audit_traj.py <csv>` で
   暴れ（`VIOLENT`）、押し付け（`PRESS`）、把持中の指と物体の接触（`CONTACT`）を確認できる。
 - 成否は最後に `[OUTCOME] SUCCESS / FAILURE` と出る（入れ物の中・置いた・離した・入れ物が動いていない）。
@@ -55,7 +60,18 @@ python main.py --task cups --use_cached_query --program_dir ./vlm_query/cups_red
 | グラス | `vlm_query/cups_glass` | `put the glass in the box` | `glass:box` |
 | マグ | `vlm_query/cups_mug` | `put the mug in the box` | `mug:box` |
 
-皿の場面（`--task plates`）は調整中のため、当面はカップだけを使う。
+ほかの場面（`--task plates` / `basic` / `toys`）も同じ形。手書きの制約は `vlm_query/<場面>_<物体>`、
+判定は `<物体>:<入れ物>`、指示文は `put the <物体> in/on the <入れ物>`（各フォルダの `metadata.json` にある）。
+
+| 場面 | 物体 → 入れ物 | つかみ方 | 確認した結果（手書きの制約） |
+|---|---|---|---|
+| `cups` | 赤いカップ・青いカップ・グラス・マグ → 白い箱 | 縁をつまむ | 上の資料のとおり |
+| `plates` | 大皿・白い皿・黒い皿 → トレイ | 縁をつまむ | 大皿 6 回中 6 回成功（暴れ 1 回）、白・黒 各 1 回成功 |
+| `basic` | 黄ピーマン・赤ピーマン・リンゴ・レモン → ボウル | 上から | 4 物体とも 1 回ずつ成功（CPU） |
+| `toys` | 赤い積み木・黄色い積み木・テニスボール・野球ボール → おもちゃ箱 | 上から | 4 物体とも成功（黄色い積み木は 3 回、CPU） |
+
+`basic` と `toys` は、色だけ違う物と、色は同じで形が違う物を組み合わせてある（例：赤ピーマンと黄ピーマン、
+赤ピーマンとリンゴ）。指示の言葉で物体を区別できるかを見るため。
 
 ### API（VLM）で制約を作って動かす
 
@@ -125,6 +141,8 @@ python main.py --task cups --use_cached_query --program_dir ./vlm_query/<2 で�
   この範囲から大きく外れる配置にするなら、`tools/propose_keypoints.py` の画像で写っているかを確かめる。
   腕の待機位置（x > −0.20、y < −0.13）の上は隠れるので避ける（`configs/claw_scenes.yaml` の注記）。
 - 置いたら `tools/sweep_keypoints.py`（課金なし）で、どの物体にも点が付くかを確かめる。
+- 上からつかむ物は、狭い向きの幅が 6.6 cm くらいまでにする（指は 8.8 cm まで開く。7.3 cm の球は転がした）。
+- 入れ物は低いものにする（高さ 14 cm の箱では、縁の上まで持ち上げる姿勢で腕が暴れ、指が縁に当たった）。
 
 以下は元の ReKep の README。
 

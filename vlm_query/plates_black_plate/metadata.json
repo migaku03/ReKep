@@ -28,11 +28,11 @@
   -1,
   0
  ],
- "grasp_jaw_radial": true,
  "outcome": {
   "object": "black_plate",
   "target": "tray"
  },
  "instruction": "put the black plate on the tray",
- "note": "hand-written (condition B), tools/make_claw_programs.py"
+ "note": "hand-written (condition B), tools/make_claw_programs.py",
+ "grasp_jaw_radial": true
 }
