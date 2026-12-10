@@ -1,4 +1,4 @@
-# Layouts for the claw-machine scenes (MM exercise II).
+# Layouts for the claw-machine scenes.
 #
 #   python tools/make_claw_scene.py                 # writes configs/og_scene_file_claw_<name>.json for every scene
 #   python tools/make_claw_scene.py --scene basic   # just one

@@ -1,11 +1,10 @@
-# ReKep のクレーンゲーム（MM工学演習 II・萩田・宮下研）
+# ReKep の WidowX AI への移植（`robot/widowx-ai` ブランチ）
 
-人が自然言語で物を指示すると、LLM がそれを ReKep の制約に変換し、シミュレーション上の WidowX AI が物を掴んで目標の場所に置く。坂本・XIAO の演習用リポジトリ。
+元の ReKep を Trossen の WidowX AI（シミュレーション、OmniGibson）に移植したもの。論文の実機の設定に近い動かし方（`--rekep_paper`）、キーポイント提案の見直し、確かめ用の場面（カップ・皿・野菜・おもちゃを指定の場所へ運ぶ。下では「クレーンゲーム」と呼ぶ）を足している。
 
 - 元のコード：[huangwl18/ReKep](https://github.com/huangwl18/ReKep)（Wenlong Huang ほか、CoRL 2024）
-- WidowX AI への移植：[migaku03/ReKep](https://github.com/migaku03/ReKep) の `robot/widowx-ai` ブランチを履歴ごと引き継いだ（リモート名 `research`）。移植側の修正は `git fetch research && git merge research/robot/widowx-ai` で取り込める
+- 移植の経緯：[docs/widowxai_bringup_status.md](docs/widowxai_bringup_status.md)
 - OpenAI のキーは `.env` に置き、コミットしない（`.gitignore` 済み）
-- 演習の資料は [exercise/](exercise/)：[講義の概要](exercise/README.md)、[開発計画・ToDo](exercise/PLAN.md)（案）、キャッチアップガイド（`exercise/rekep_catchup.html`）
 
 ## クレーンゲームの動かし方（2026-12-06 時点）
 
