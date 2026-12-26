@@ -1186,6 +1186,10 @@ class ReKepOGEnv:
                       f"rot {fk_rot:.1f} deg | joints now-vs-target max {np.abs(q_now - q_target).max():.3f} rad "
                       f"q_target={np.round(q_target, 3).tolist()} q_now={np.round(q_now, 3).tolist()}", flush=True)
 
+    # Redraws after a simulation restart (rendering does not advance the physics). One already
+    # shows the right poses; the rest let the denoiser clear the ghost of the reset pose.
+    RESTART_RENDERS = 8
+
     def _step(self, action=None):
         _t_enter = time.perf_counter()  # [STEP TIMING]
         if self._t_step_exit is None:
@@ -1200,6 +1204,13 @@ class ReKepOGEnv:
         else:
             og.sim.step()
         _t1 = time.perf_counter()  # [STEP TIMING]
+        if getattr(self, '_stale_render', False):
+            # First step after _sync_grasp_collision_filter() restarted the simulation: this step's
+            # image was drawn from the poses play() left behind (the robot in its reset pose), so
+            # draw again now that the physics step has pushed the real poses to the renderer.
+            for _ in range(self.RESTART_RENDERS):
+                og.sim.render()
+            self._stale_render = False
         # Tier 1 cam-readback fix (docs/behavior1k_rekep_setup.md 20.11): _step() only ever
         # needs cam_1's rgb for the video cache, but get_cam_obs() unconditionally computes
         # rgb/depth/points/seg for BOTH cameras every step. get_rgb_obs() fetches just this.
@@ -1313,6 +1324,9 @@ class ReKepOGEnv:
         if restart:
             og.sim.play()
             og.sim.load_state(state)
+            # The physics state is back, but the renderer only gets it with the next physics step
+            # (rendering here, any number of times, still shows the reset pose): _step() redraws.
+            self._stale_render = True
         self._filtered_obj = held
 
     def _log_trajectory(self):
