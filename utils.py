@@ -181,6 +181,14 @@ def path_length(samples_homo):
 # ===============================================
 # = others
 # ===============================================
+def split_joint_step(q_from, q_to, max_step):
+    """Joint positions from @q_from (excluded) to @q_to (included) with no joint moving more than its
+    @max_step between two of them. All joints are slowed by the same factor, so the arm passes through
+    the same configurations, only later. One element when the step is within the limit."""
+    q_from, q_to = np.asarray(q_from, dtype=np.float64), np.asarray(q_to, dtype=np.float64)
+    n = max(1, int(np.ceil(np.max(np.abs(q_to - q_from) / max_step) - 1e-9)))
+    return [q_from + (q_to - q_from) * (i / n) for i in range(1, n)] + [q_to]
+
 def get_callable_grasping_cost_fn(env):
     def get_grasping_cost(keypoint_idx):
         keypoint_object = env.get_object_by_keypoint(keypoint_idx)

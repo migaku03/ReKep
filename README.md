@@ -45,6 +45,9 @@ COMMON="--config ./configs/config_widowxai.yaml --rekep_paper --path_collision_m
 - **通り道のソルバ**も論文に合わせている。手の届きやすさを残差で測り、手の向きの範囲を下向きの半球に限り、
   段の 1 回目の計算を局所探索で仕上げる。変更前に戻すときは `--set path_solver.paper.ik_residual_weight=0
   --set path_solver.paper.facing_down_bounds=false --set path_solver.paper.local_search=false` を付ける。
+- 関節の速さの上限（既定ではオフ。論文にはない、実機の安全のための設定）：`--set env.max_joint_speed=0.3` で、
+  各関節を URDF の速さの上限の 30% までに抑える。超えそうなときは全部の関節を同じ割合で遅くするので、
+  通る姿勢は変わらない。`--rekep_paper` と一緒に使う。
 - 1 回 3〜5 分、最大 8 分ほど（`timeout 480` を推奨）。
 - 毎回、最後にシミュレータを閉じるところで異常終了する（終了コード 139）。結果の判定の後なので問題ない。
 - **途中でシミュレータが `CUDA error 700` で落ちるとき**は、環境変数 `REKEP_GPU_DYNAMICS=0` を付けて物理を CPU で

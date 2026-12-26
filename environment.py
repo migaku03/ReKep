@@ -5,6 +5,7 @@ import numpy as np
 import torch as th
 import os
 import datetime
+import xml.etree.ElementTree as ET
 import transform_utils as T
 import trimesh
 import open3d as o3d
@@ -23,6 +24,7 @@ from utils import (
     angle_between_quats,
     get_linear_interpolation_steps,
     linear_interpolate_poses,
+    split_joint_step,
 )
 from omnigibson.robots.manipulation_robot import ManipulationRobot
 from omnigibson.controllers.controller_base import ControlType, BaseController
@@ -217,6 +219,21 @@ class ReKepOGEnv:
         lo = T.to_numpy(self.robot.joint_lower_limits)[self._planning_dof_idx()]
         hi = T.to_numpy(self.robot.joint_upper_limits)[self._planning_dof_idx()]
         self._arm_limits = (lo, hi)
+        # Opt-in (env config `max_joint_speed`, a fraction of the URDF's joint velocity limits): slow
+        # the arm down where a small motion of the hand needs a large one of the joints, i.e. near a
+        # wrist singularity (gripper horizontal: 6.5 of 7.0 rad/s on the pen task, 2026-12-26). A
+        # safety limit for the real arm, not part of the paper. Used by _command_ik_local only.
+        self._max_joint_step = None
+        ratio = self.config.get('max_joint_speed')
+        if ratio:
+            if not (self.paper_execution and 0 < ratio <= 1):
+                raise ValueError(f"max_joint_speed={ratio} must be in (0, 1] and needs paper_execution (--rekep_paper)")
+            limits = {j.get('name'): float(j.find('limit').get('velocity'))
+                      for j in ET.parse(self.robot.urdf_path).getroot().iter('joint') if j.find('limit') is not None}
+            names = [list(self.robot.joints.keys())[i] for i in self._planning_dof_idx()]
+            speed = ratio * np.array([limits[name] for name in names])
+            self._max_joint_step = speed / float(self.config['og_sim']['action_frequency'])
+            print(f"[environment.py] joint speed limit: {dict(zip(names, np.round(speed, 2).tolist()))} rad/s", flush=True)
         print(f"[environment.py] joint-space execution on; eef->{ik_cfg['eef_name']} offset: "
               f"t={np.round(self.eef_to_ik_link[:3, 3], 4).tolist()} "
               f"R={np.round(self.eef_to_ik_link[:3, :3], 3).tolist()}", flush=True)
@@ -1057,11 +1074,14 @@ class ReKepOGEnv:
                   f"(pos err {pos_err * 100:.1f} cm) joint_{j}: "
                   f"{q_cur[j]:.2f} -> {q[j]:.2f} (limits {lo[j]:.2f}..{hi[j]:.2f}) "
                   f"q_cur={np.round(q_cur, 2).tolist()}", flush=True)
-        self._q_cmd = q
         self._dq = None
-        action = self._empty_action()
-        action[self.gripper_action_idx] = self.last_og_gripper_action
-        self._step(action=action)
+        steps = [q]
+        if self._max_joint_step is not None:
+            steps = split_joint_step(self._q_cmd if self._q_cmd is not None else q_cur, q, self._max_joint_step)
+        for self._q_cmd in steps:
+            action = self._empty_action()
+            action[self.gripper_action_idx] = self.last_og_gripper_action
+            self._step(action=action)
 
     def sleep(self, seconds):
         start = time.time()
