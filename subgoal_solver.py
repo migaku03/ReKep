@@ -2,6 +2,7 @@ import numpy as np
 import time
 import copy
 from scipy.optimize import dual_annealing, minimize
+from scipy.spatial.transform import Rotation
 from scipy.interpolate import RegularGridInterpolator
 import transform_utils as T
 from utils import (
@@ -12,6 +13,29 @@ from utils import (
     farthest_point_sampling,
     consistency,
 )
+
+def _ik_residual(ik_solver, pose_homo, joint_pos, iterations=20, damping=0.1):
+    """Local IK from @joint_pos by damped least squares, the algorithm of IKSolver.solve_dls (PyBullet's,
+    which the paper uses) with lula's own Jacobian instead of finite differences: this runs once per
+    objective call. Returns (joint positions, position error in m, rotation error in rad)."""
+    kin, frame = ik_solver.kinematics, ik_solver.eef_name
+    n = len(joint_pos)
+    limits = [kin.c_space_coord_limits(i) for i in range(n)]
+    lower, upper = np.array([l.lower for l in limits]), np.array([l.upper for l in limits])
+    target = pose_homo if ik_solver.eef_to_link is None else pose_homo @ ik_solver.eef_to_link
+    target = ik_solver.world2robot_homo @ target
+    q = np.clip(np.asarray(joint_pos, dtype=np.float64), lower, upper)
+    for i in range(iterations + 1):
+        pose = ik_solver.pose_of(q)
+        error = np.concatenate([target[:3, 3] - pose[:3, 3],
+                                Rotation.from_matrix(target[:3, :3] @ pose[:3, :3].T).as_rotvec()])
+        if i == iterations or error @ error < 1e-8:
+            break
+        J = np.asarray(kin.jacobian(q, frame))
+        q = np.clip(q + J.T @ np.linalg.solve(J @ J.T + damping ** 2 * np.eye(6), error), lower, upper)
+    return q, float(np.linalg.norm(error[:3])), float(np.linalg.norm(error[3:]))
+
+
 def objective(opt_vars,
             og_bounds,
             keypoints_centered,
@@ -37,6 +61,15 @@ def objective(opt_vars,
                           the approach axis pointing up, since Euler bounds cannot express it
       prev_homo, consistency_weight
                           solution consistency: stay close to the previous solution
+      ik_residual_weight  reachability as the paper has it, "solve an IK problem ... and use its
+                          residual"; the demo counts the iterations of a CCD solver instead, which
+                          is a step function: the local search stopped at tilted grippers on it.
+                          The paper gives no weight. Off unless set
+      facing_down_bounds  (read by solve) the bound itself instead of the penalty. Off unless set.
+                          The paper's reason is Franka's joint limits; the WidowX AI hardly reaches
+                          those poses either (12% at 90-120 deg from straight down, none beyond 120).
+                          It rules out tilting past horizontal, e.g. pouring by more than 90 deg: for
+                          such a task or another arm, revisit this and facing_down_weight together
     """
 
     debug_dict = {}
@@ -68,19 +101,27 @@ def objective(opt_vars,
     cost += init_pose_cost
 
     # reachability cost (approximated by number of IK iterations + regularization from reset joint pos)
-    max_iterations = 20
-    ik_result = ik_solver.solve(
-                    opt_pose_homo,
-                    max_iterations=max_iterations,
-                    initial_joint_pos=initial_joint_pos,
-                )
-    ik_cost = 20.0 * (ik_result.num_descents / max_iterations)
-    debug_dict['ik_feasible'] = ik_result.success
-    debug_dict['ik_pos_error'] = ik_result.position_error
+    residual_weight = paper.get('ik_residual_weight', 0.0) if paper is not None else 0.0
+    if residual_weight > 0:
+        ik_joint_pos, ik_pos_error, ik_rot_error = _ik_residual(
+            ik_solver, opt_pose_homo, reset_joint_pos if initial_joint_pos is None else initial_joint_pos)
+        ik_feasible = ik_pos_error < 0.01 and ik_rot_error < 0.05  # the tolerances of IKSolver.solve
+        ik_cost = residual_weight * float(np.hypot(ik_pos_error, ik_rot_error))
+    else:
+        max_iterations = 20
+        ik_result = ik_solver.solve(
+                        opt_pose_homo,
+                        max_iterations=max_iterations,
+                        initial_joint_pos=initial_joint_pos,
+                    )
+        ik_joint_pos, ik_pos_error, ik_feasible = ik_result.cspace_position, ik_result.position_error, ik_result.success
+        ik_cost = 20.0 * (ik_result.num_descents / max_iterations)
+    debug_dict['ik_feasible'] = ik_feasible
+    debug_dict['ik_pos_error'] = ik_pos_error
     debug_dict['ik_cost'] = ik_cost
     cost += ik_cost
-    if ik_result.success:
-        reset_reg = np.linalg.norm(ik_result.cspace_position[:-1] - reset_joint_pos[:-1])
+    if ik_feasible:
+        reset_reg = np.linalg.norm(ik_joint_pos[:-1] - reset_joint_pos[:-1])
         reset_reg = np.clip(reset_reg, 0.0, 3.0)
     else:
         reset_reg = 3.0
@@ -256,12 +297,16 @@ class SubgoalSolver:
         pos_bounds_max = self.config['bounds_max']
         rot_bounds_min = np.array([-np.pi, -np.pi, -np.pi])  # euler angles
         rot_bounds_max = np.array([np.pi, np.pi, np.pi])  # euler angles
+        if (self.config.get('paper') or {}).get('facing_down_bounds'):
+            # exactly the poses whose approach axis (z) points down: its height is cos(roll) * cos(pitch)
+            rot_bounds_min = np.array([np.pi / 2, -np.pi / 2, -np.pi])
+            rot_bounds_max = np.array([3 * np.pi / 2, np.pi / 2, np.pi])
         og_bounds = [(b_min, b_max) for b_min, b_max in zip(np.concatenate([pos_bounds_min, rot_bounds_min]), np.concatenate([pos_bounds_max, rot_bounds_max]))]
         bounds = [(-1, 1)] * len(og_bounds)
         if not from_scratch and self.last_opt_result is not None:
             init_sol = self.last_opt_result.x
         else:
-            init_sol = normalize_vars(ee_pose_euler, og_bounds)  # start from the current pose
+            init_sol = self._normalize_pose(ee_pose_euler, og_bounds)  # start from the current pose
             from_scratch = True
 
         # ====================================
@@ -338,6 +383,16 @@ class SubgoalSolver:
             self.last_opt_result = copy.deepcopy(opt_result)
             self.last_sol_homo = T.pose2mat([sol[:3], sol[3:]])  # for the consistency cost
         return sol, debug_dict
+
+    @staticmethod
+    def _normalize_pose(pose_euler, og_bounds):
+        """normalize_vars for a pose from quat2euler, whose roll is in [-pi, pi]; the facing-down
+        bounds have it in [pi/2, 3pi/2]."""
+        if og_bounds[3][0] < 0:
+            return normalize_vars(pose_euler, og_bounds)
+        pose_euler = np.array(pose_euler)
+        pose_euler[3] %= 2 * np.pi
+        return np.clip(normalize_vars(pose_euler, og_bounds), -1, 1)
 
     def _paper_terms(self, from_scratch):
         """The paper's extra sub-goal costs (config subgoal_solver.paper; main.py --rekep_paper),

@@ -28,11 +28,14 @@ COMMON="--config ./configs/config_widowxai.yaml --rekep_paper --path_collision_m
 
 | 引数 | 意味 |
 |---|---|
-| `--rekep_paper` | 論文の実機と同じ解き方・動かし方（5 mm / 1° 刻み、今の関節角から IK） |
+| `--rekep_paper` | 論文の実機と同じ解き方・動かし方（5 mm / 1° 刻み、今の関節角から IK）。目標の姿勢のソルバも論文に合わせている（下の説明） |
 | `physics_frequency=200` | 100 Hz では落とした物体が跳ねる・大皿で落ちることがあった |
 | `filter_grasp_collisions` / `filter_restart_sim` | 掴んでいる間は指と物体の衝突を切る（シミュレータの把持補助で指が物体にめり込むことへの補正。実機には無い）。**再起動ありでないと効かない** |
 | `grasp_table_clearance=0.003` | 掴む高さの下限を「机の当たり判定の面＋指先の出っ張り＋3 mm」にする |
 
+- **目標の姿勢のソルバ**：物を運ぶときに手が大きく傾く問題を直すため、2026-12-26 に `--rekep_paper` へ論文（付録 A.8）の 2 点を足した。
+  手の届きやすさのコストを「逆運動学の反復回数」から「残差」にし、手の向きの範囲を下向きの半球に限る。変更前に戻すときは
+  `--set subgoal_solver.paper.ik_residual_weight=0 --set subgoal_solver.paper.facing_down_bounds=false` を付ける。
 - 1 回 3〜5 分、最大 8 分ほど（`timeout 480` を推奨）。
 - 毎回、最後にシミュレータを閉じるところで異常終了する（終了コード 139）。結果の判定の後なので問題ない。
 - **途中でシミュレータが `CUDA error 700` で落ちるとき**は、環境変数 `REKEP_GPU_DYNAMICS=0` を付けて物理を CPU で

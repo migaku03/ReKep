@@ -35,7 +35,10 @@ REKEP_PAPER = {
         'collision_margin': 0.15,          # [paper] A.8 "threshold of 15cm" (HTML v2; PDF unchecked)
         'max_collision_points': 30,        # [paper] A.8 "maximum of 30 points"
         'paper': {
-            'facing_down_weight': 200.0,   # [paper] A.8 bound to the facing-down hemisphere; a bound,
+            'ik_residual_weight': 20.0,    # [paper] A.8 reachability = residual of an IK solve; x20 like the
+                                           #   demo's iteration-count cost, which 0 brings back [scale]
+            'facing_down_bounds': True,    # [paper] A.8 bound to the facing-down hemisphere
+            'facing_down_weight': 200.0,   # the same bound as a penalty, for facing_down_bounds=false; a bound,
                                            #   so weighted like a constraint violation (x200) [scale]
             'consistency_weight': 1.0,     # [paper] A.8 consistency cost; x1.0 like the pose regulariser [scale]
         },
