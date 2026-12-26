@@ -42,6 +42,9 @@ COMMON="--config ./configs/config_widowxai.yaml --rekep_paper --path_collision_m
 - 段の途中で目標の姿勢を計算し直すときは、必ずその段の前の答えから始める。以前は、前の答えが制約をわずかに
   （0.0001 超）破ると 1 つ前の段の答えから始まり、運んでいる途中で目標が別の向きの解に切り替わることがあった
   （ペンで 174°。どちらの向きで入れてもよいが、途中で切り替わると腕が振り回される）。
+- **通り道のソルバ**も論文に合わせている。手の届きやすさを残差で測り、手の向きの範囲を下向きの半球に限り、
+  段の 1 回目の計算を局所探索で仕上げる。変更前に戻すときは `--set path_solver.paper.ik_residual_weight=0
+  --set path_solver.paper.facing_down_bounds=false --set path_solver.paper.local_search=false` を付ける。
 - 1 回 3〜5 分、最大 8 分ほど（`timeout 480` を推奨）。
 - 毎回、最後にシミュレータを閉じるところで異常終了する（終了コード 139）。結果の判定の後なので問題ない。
 - **途中でシミュレータが `CUDA error 700` で落ちるとき**は、環境変数 `REKEP_GPU_DYNAMICS=0` を付けて物理を CPU で

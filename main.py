@@ -52,6 +52,10 @@ REKEP_PAPER = {
             'table_z': 0.6905,             # fallback only: replaced by table_1's raycast collision surface once the scene is loaded
             'table_weight': 0.5,           # [paper] A.9 table clearance; x0.5 like path collision [scale]
             'consistency_weight': 1.0,     # [paper] A.9 consistency cost [scale]
+            'ik_residual_weight': 20.0,    # [paper] reachability as in subgoal_solver [scale]
+            'facing_down_bounds': True,    # [paper] orientation bound as in subgoal_solver
+            'local_search': True,          # [paper] SLSQP polish of a stage's first solve
+            'compiled': True,              # speed only, not from the paper: as in subgoal_solver
         },
     },
     'env': {

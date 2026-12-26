@@ -14,7 +14,9 @@ from utils import (
     calculate_collision_cost,
     path_length,
     transform_keypoints,
+    CompiledSDF,
 )
+from subgoal_solver import _ik_residual
 
 # ====================================
 # = objective function
@@ -46,12 +48,26 @@ def objective(opt_vars,
       prev_pos, consistency_weight
                           solution consistency: the dense path's positions stay close to the
                           previous solution's (pairwise distance of the two sets)
+      ik_residual_weight  measure each control point's reachability by the residual of a local IK
+                          solve instead of lula's iteration count, as in subgoal_solver. 0 = the
+                          demo's iteration count
+      facing_down_bounds  (read by solve) search the control points' orientation in the facing-down
+                          hemisphere only, as in subgoal_solver. The start and the target are given,
+                          not searched, so they may lie outside. Off unless set
+      local_search        polish the first solve of a stage with SLSQP, as the paper describes; the demo
+                          has it switched off here. SLSQP is run without bounds by dual_annealing and
+                          tries values far outside them, whose dense samples can fill the memory, so
+                          the variables are clipped to the bounds. Off unless set
+      compiled            speed only, with ik_residual_weight: the residual and the collision cost as
+                          numba machine code. Off unless set
     """
 
     debug_dict = {}
     debug_dict['num_control_points'] = len(opt_vars) // 6
 
     # unnormalize variables and do conversion
+    if paper is not None and paper.get('local_search'):
+        opt_vars = np.clip(opt_vars, -1, 1)
     unnormalized_opt_vars = unnormalize_vars(opt_vars, og_bounds)
     control_points_euler = np.concatenate([start_pose[None], unnormalized_opt_vars.reshape(-1, 6), end_pose[None]], axis=0)  # [num_control_points, 6]
     control_points_homo = T.convert_pose_euler2mat(control_points_euler)  # [num_control_points, 4, 4]
@@ -104,7 +120,21 @@ def objective(opt_vars,
     debug_dict['ik_pos_error'] = []
     debug_dict['ik_feasible'] = []
     max_iterations = 20
+    residual_weight = paper.get('ik_residual_weight', 0.0) if paper is not None else 0.0
+    ik_seed = reset_joint_pos if initial_joint_pos is None else initial_joint_pos
     for control_point_homo in control_points_homo:
+        if residual_weight > 0:
+            if paper.get('compiled'):
+                ik_joint_pos, ik_pos_error, ik_rot_error = ik_solver.residual_compiled(control_point_homo, ik_seed)
+            else:
+                ik_joint_pos, ik_pos_error, ik_rot_error = _ik_residual(ik_solver, control_point_homo, ik_seed)
+            ik_feasible = ik_pos_error < 0.01 and ik_rot_error < 0.05  # the tolerances of IKSolver.solve
+            debug_dict['ik_pos_error'].append(ik_pos_error)
+            debug_dict['ik_feasible'].append(ik_feasible)
+            ik_cost += residual_weight * float(np.hypot(ik_pos_error, ik_rot_error))
+            reset_reg = np.clip(np.linalg.norm(ik_joint_pos[:-1] - reset_joint_pos[:-1]), 0.0, 3.0) if ik_feasible else 3.0
+            reset_reg_cost += 0.2 * reset_reg
+            continue
         ik_result = ik_solver.solve(
                         control_point_homo,
                         max_iterations=max_iterations,
@@ -181,6 +211,9 @@ class PathSolver:
         x = np.linspace(self.config['bounds_min'][0], self.config['bounds_max'][0], sdf_voxels.shape[0])
         y = np.linspace(self.config['bounds_min'][1], self.config['bounds_max'][1], sdf_voxels.shape[1])
         z = np.linspace(self.config['bounds_min'][2], self.config['bounds_max'][2], sdf_voxels.shape[2])
+        paper = self.config.get('paper') or {}
+        if paper.get('compiled') and paper.get('ik_residual_weight', 0.0) > 0:
+            return CompiledSDF(x, y, z, sdf_voxels)
         sdf_func = RegularGridInterpolator((x, y, z), sdf_voxels, bounds_error=False, fill_value=0)
         return sdf_func
 
@@ -249,8 +282,11 @@ class PathSolver:
         end_pose = np.concatenate([end_pose[:3], T.quat2euler(end_pose[3:])])
 
         # bounds for decision variables
-        og_bounds = [(b_min, b_max) for b_min, b_max in zip(self.config['bounds_min'], self.config['bounds_max'])] + \
-                    [(-np.pi, np.pi) for _ in range(3)]
+        rot_bounds = [(-np.pi, np.pi) for _ in range(3)]
+        facing_down = bool((self.config.get('paper') or {}).get('facing_down_bounds'))
+        if facing_down:  # the poses whose approach axis (z) points down, see subgoal_solver.solve
+            rot_bounds = [(np.pi / 2, 3 * np.pi / 2), (-np.pi / 2, np.pi / 2), (-np.pi, np.pi)]
+        og_bounds = [(b_min, b_max) for b_min, b_max in zip(self.config['bounds_min'], self.config['bounds_max'])] + rot_bounds
         og_bounds *= (num_control_points - 2)
         og_bounds = np.array(og_bounds, dtype=np.float64)
         bounds = [(-1, 1)] * len(og_bounds)
@@ -276,6 +312,9 @@ class PathSolver:
         else:
             from_scratch = True
             interp_poses = linear_interpolate_poses(start_pose, end_pose, num_control_points)  # [num_control_points, 6]
+            if facing_down:  # roll from [-pi, pi] to the bounds' [pi/2, 3pi/2]
+                interp_poses = np.array(interp_poses)
+                interp_poses[:, 3] %= 2 * np.pi
             init_sol = interp_poses[1:-1].flatten()  # [num_control_points-2, 6]
             init_sol = normalize_vars(init_sol, og_bounds)
 
@@ -310,6 +349,7 @@ class PathSolver:
         # = solve optimization
         # ====================================
         start = time.time()
+        local_search = bool((self.config.get('paper') or {}).get('local_search'))
         # use global optimization for the first iteration
         if from_scratch:
             opt_result = dual_annealing(
@@ -318,7 +358,7 @@ class PathSolver:
                 args=aux_args,
                 maxfun=self.config['sampling_maxfun'],
                 x0=init_sol,
-                no_local_search=True,
+                no_local_search=not local_search,
                 minimizer_kwargs={
                     'method': 'SLSQP',
                     'options': self.config['minimizer_options'],
@@ -335,6 +375,8 @@ class PathSolver:
                 options=self.config['minimizer_options'],
             )
         solve_time = time.time() - start
+        if local_search:
+            opt_result.x = np.clip(opt_result.x, -1, 1)
 
         # ====================================
         # = post-process opt_result
