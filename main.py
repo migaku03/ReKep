@@ -41,6 +41,7 @@ REKEP_PAPER = {
             'facing_down_weight': 200.0,   # the same bound as a penalty, for facing_down_bounds=false; a bound,
                                            #   so weighted like a constraint violation (x200) [scale]
             'consistency_weight': 1.0,     # [paper] A.8 consistency cost; x1.0 like the pose regulariser [scale]
+            'compiled': True,              # speed only, not from the paper: the same costs as machine code (numba)
         },
     },
     'path_solver': {

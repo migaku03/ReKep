@@ -31,8 +31,56 @@ def unnormalize_vars(normalized_vars, og_bounds):
         vars[i] = (normalized_vars[i] + 1) / 2 * (b_max - b_min) + b_min
     return vars
 
+@njit(cache=True)
+def _collision_cost_compiled(poses, x, y, z, values, points, threshold):
+    grid = (x, y, z)
+    total = 0.0
+    idx = np.zeros(3, dtype=np.int64)
+    frac = np.zeros(3)
+    for m in range(len(poses)):
+        T_m = poses[m]
+        for p in range(len(points)):
+            inside = True
+            for a in range(3):
+                g = grid[a]
+                u = T_m[a, 0] * points[p, 0] + T_m[a, 1] * points[p, 1] + T_m[a, 2] * points[p, 2] + T_m[a, 3]
+                if not (g[0] <= u <= g[-1]):
+                    inside = False
+                    break
+                i = min(max(int((u - g[0]) / (g[-1] - g[0]) * (len(g) - 1)), 0), len(g) - 2)
+                while i > 0 and u < g[i]:
+                    i -= 1
+                while i < len(g) - 2 and u >= g[i + 1]:
+                    i += 1
+                idx[a] = i
+                frac[a] = (u - g[i]) / (g[i + 1] - g[i])
+            d = threshold
+            if inside:
+                for i in range(2):
+                    wx = frac[0] if i else 1.0 - frac[0]
+                    for j in range(2):
+                        wy = frac[1] if j else 1.0 - frac[1]
+                        for k in range(2):
+                            wz = frac[2] if k else 1.0 - frac[2]
+                            d += wx * wy * wz * values[idx[0] + i, idx[1] + j, idx[2] + k]
+            if d > 0:
+                total += d
+    return total
+
+class CompiledSDF:
+    """The solvers' RegularGridInterpolator(bounds_error=False, fill_value=0) over an evenly spaced grid,
+    for calculate_collision_cost only: same trilinear interpolation, compiled with numba."""
+    def __init__(self, x, y, z, values):
+        self.args = tuple(np.ascontiguousarray(v, dtype=np.float64) for v in (x, y, z, values))
+
+    def collision_cost(self, poses, points, threshold):
+        return _collision_cost_compiled(np.ascontiguousarray(poses, dtype=np.float64), *self.args,
+                                        np.ascontiguousarray(points, dtype=np.float64), float(threshold))
+
 def calculate_collision_cost(poses, sdf_func, collision_points, threshold):
     assert poses.shape[1:] == (4, 4)
+    if isinstance(sdf_func, CompiledSDF):
+        return sdf_func.collision_cost(poses, collision_points, threshold)
     transformed_pcs = batch_transform_points(collision_points, poses)
     transformed_pcs_flatten = transformed_pcs.reshape(-1, 3)  # [num_poses * num_points, 3]
     signed_distance = sdf_func(transformed_pcs_flatten) + threshold  # [num_poses * num_points]

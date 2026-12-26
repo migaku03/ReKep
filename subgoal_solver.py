@@ -12,6 +12,7 @@ from utils import (
     unnormalize_vars,
     farthest_point_sampling,
     consistency,
+    CompiledSDF,
 )
 
 def _ik_residual(ik_solver, pose_homo, joint_pos, iterations=20, damping=0.1):
@@ -70,6 +71,9 @@ def objective(opt_vars,
                           those poses either (12% at 90-120 deg from straight down, none beyond 120).
                           It rules out tilting past horizontal, e.g. pouring by more than 90 deg: for
                           such a task or another arm, revisit this and facing_down_weight together
+      compiled            not a cost: run the IK residual and the collision cost as numba machine code
+                          instead of Python, about 5x faster. Same formulas and same values to
+                          rounding; only used together with ik_residual_weight. Off unless set
     """
 
     debug_dict = {}
@@ -103,8 +107,11 @@ def objective(opt_vars,
     # reachability cost (approximated by number of IK iterations + regularization from reset joint pos)
     residual_weight = paper.get('ik_residual_weight', 0.0) if paper is not None else 0.0
     if residual_weight > 0:
-        ik_joint_pos, ik_pos_error, ik_rot_error = _ik_residual(
-            ik_solver, opt_pose_homo, reset_joint_pos if initial_joint_pos is None else initial_joint_pos)
+        ik_seed = reset_joint_pos if initial_joint_pos is None else initial_joint_pos
+        if paper.get('compiled'):
+            ik_joint_pos, ik_pos_error, ik_rot_error = ik_solver.residual_compiled(opt_pose_homo, ik_seed)
+        else:
+            ik_joint_pos, ik_pos_error, ik_rot_error = _ik_residual(ik_solver, opt_pose_homo, ik_seed)
         ik_feasible = ik_pos_error < 0.01 and ik_rot_error < 0.05  # the tolerances of IKSolver.solve
         ik_cost = residual_weight * float(np.hypot(ik_pos_error, ik_rot_error))
     else:
@@ -216,6 +223,9 @@ class SubgoalSolver:
         x = np.linspace(self.config['bounds_min'][0], self.config['bounds_max'][0], sdf_voxels.shape[0])
         y = np.linspace(self.config['bounds_min'][1], self.config['bounds_max'][1], sdf_voxels.shape[1])
         z = np.linspace(self.config['bounds_min'][2], self.config['bounds_max'][2], sdf_voxels.shape[2])
+        paper = self.config.get('paper') or {}
+        if paper.get('compiled') and paper.get('ik_residual_weight', 0.0) > 0:
+            return CompiledSDF(x, y, z, sdf_voxels)
         sdf_func = RegularGridInterpolator((x, y, z), sdf_voxels, bounds_error=False, fill_value=0)
         return sdf_func
 

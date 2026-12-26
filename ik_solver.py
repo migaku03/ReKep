@@ -3,12 +3,74 @@ Adapted from OmniGibson and the Lula IK solver
 """
 import omnigibson.lazy as lazy
 import numpy as np
+from numba import njit
 from scipy.spatial.transform import Rotation
 
 
 def _rotvec(R):
     """Rotation vector (axis * angle) of a 3x3 rotation matrix."""
     return Rotation.from_matrix(R).as_rotvec()
+
+
+@njit(cache=True)
+def _rotvec_compiled(R):
+    """_rotvec, compiled."""
+    v = np.array([R[2, 1] - R[1, 2], R[0, 2] - R[2, 0], R[1, 0] - R[0, 1]])
+    c = min(1.0, max(-1.0, (R[0, 0] + R[1, 1] + R[2, 2] - 1.0) / 2.0))
+    angle = np.arccos(c)
+    s = np.sin(angle)
+    if angle < 1e-7:
+        return v / 2.0
+    if s > 1e-6:
+        return v * (angle / (2.0 * s))
+    B = (R + np.eye(3)) / 2.0  # half a turn: the axis is the largest column of (R + I) / 2
+    k = 0
+    for i in range(1, 3):
+        if B[i, i] > B[k, k]:
+            k = i
+    return B[:, k] / np.sqrt(B[k, k]) * angle
+
+
+@njit(cache=True)
+def _dls_compiled(target, q0, lower, upper, axes, points, revolute, home, iterations, damping):
+    """Damped least squares from @q0 with the analytic Jacobian. The arm is given by the screw axes
+    of its joints at zero angles (@axes, a point on each in @points) and the eef pose there (@home)."""
+    n = len(q0)
+    q = np.minimum(np.maximum(q0, lower), upper)
+    J = np.zeros((6, n))
+    e = np.zeros(6)
+    for it in range(iterations + 1):
+        R, t = np.eye(3), np.zeros(3)      # the motion of everything up to joint i
+        z, p = np.zeros((n, 3)), np.zeros((n, 3))
+        for i in range(n):
+            a = axes[i]
+            z[i] = R @ a
+            p[i] = R @ points[i] + t
+            if revolute[i]:
+                K = np.array([[0.0, -a[2], a[1]], [a[2], 0.0, -a[0]], [-a[1], a[0], 0.0]])
+                Ri = np.eye(3) + np.sin(q[i]) * K + (1.0 - np.cos(q[i])) * (K @ K)
+                t = R @ (points[i] - Ri @ points[i]) + t
+                R = R @ Ri
+            else:
+                t = t + z[i] * q[i]
+        pos = R @ home[:3, 3] + t
+        e[:3] = target[:3, 3] - pos
+        e[3:] = _rotvec_compiled(target[:3, :3] @ (R @ home[:3, :3]).T)
+        if it == iterations or np.sum(e * e) < 1e-8:
+            break
+        for i in range(n):
+            if revolute[i]:
+                d = pos - p[i]
+                J[0, i] = z[i, 1] * d[2] - z[i, 2] * d[1]
+                J[1, i] = z[i, 2] * d[0] - z[i, 0] * d[2]
+                J[2, i] = z[i, 0] * d[1] - z[i, 1] * d[0]
+                J[3:, i] = z[i]
+            else:
+                J[:3, i] = z[i]
+                J[3:, i] = 0.0
+        step = J.T @ np.linalg.solve(J @ J.T + damping ** 2 * np.eye(6), e)
+        q = np.minimum(np.maximum(q + step, lower), upper)
+    return q, np.sqrt(np.sum(e[:3] ** 2)), np.sqrt(np.sum(e[3:] ** 2))
 
 
 class IKSolver:
@@ -38,6 +100,7 @@ class IKSolver:
         # rotated 90 deg from the one meant. None (Fetch, and anything not opting in) = unchanged.
         # Set by ReKepOGEnv when joint_space_execution is on, measured on the loaded robot.
         self.eef_to_link = None
+        self._arm = None  # the arm's geometry for residual_compiled, read from lula on first use
 
     def solve_dls(self, target_pose_homo, initial_joint_pos, lower, upper,
                   max_iterations=20, damping=0.1, residual_threshold=1e-4, fd_eps=1e-4):
@@ -83,6 +146,39 @@ class IKSolver:
             M0 = self.pose_of(q)
             e = err(M0)
         return q, float(np.linalg.norm(e[:3])), float(np.linalg.norm(e[3:]))
+
+    def _arm_geometry(self):
+        """Joint limits, screw axes at zero angles and the eef pose there, for residual_compiled. Taken
+        from lula's own kinematics rather than the URDF, so it is the same arm as in the other
+        solvers, whichever robot is loaded; checked against lula before it is used."""
+        n = len(self.reset_joint_pos)
+        limits = [self.kinematics.c_space_coord_limits(i) for i in range(n)]
+        lower, upper = np.array([l.lower for l in limits]), np.array([l.upper for l in limits])
+        home = np.array(self.pose_of(np.zeros(n)), dtype=np.float64, order='C')
+        J = np.asarray(self.kinematics.jacobian(np.zeros(n), self.eef_name))
+        linear, angular = J[:3].T, J[3:].T
+        revolute = np.linalg.norm(angular, axis=1) > 0.5
+        axes = np.ascontiguousarray(np.where(revolute[:, None], angular, linear))
+        points = np.ascontiguousarray(np.where(revolute[:, None], home[:3, 3] + np.cross(angular, linear), 0.0))
+        arm = (lower, upper, axes, points, revolute, home)
+        rng = np.random.default_rng(0)  # its own generator: the solvers' random numbers stay as they were
+        for _ in range(5):
+            q = rng.uniform(lower, upper)
+            _, pos_error, rot_error = _dls_compiled(np.ascontiguousarray(self.pose_of(q)), q, *arm, 0, 0.1)
+            if pos_error > 1e-6 or rot_error > 1e-6:
+                raise RuntimeError(f"compiled kinematics differ from lula's ({pos_error:.1e} m, {rot_error:.1e} rad); "
+                                   "use --set subgoal_solver.paper.compiled=false")
+        return arm
+
+    def residual_compiled(self, target_pose_homo, initial_joint_pos, iterations=20, damping=0.1):
+        """subgoal_solver._ik_residual compiled with numba: same algorithm and numbers (to rounding), about
+        5x faster. Returns (joint positions, position error in m, rotation error in rad)."""
+        if self._arm is None:
+            self._arm = self._arm_geometry()
+        target = target_pose_homo if self.eef_to_link is None else target_pose_homo @ self.eef_to_link
+        target = np.ascontiguousarray(self.world2robot_homo @ target, dtype=np.float64)
+        q0 = np.ascontiguousarray(initial_joint_pos, dtype=np.float64)
+        return _dls_compiled(target, q0, *self._arm, iterations, damping)
 
     def pose_of(self, cspace_position):
         """Forward kinematics of @eef_name, robot base frame, as a 4x4 matrix."""
