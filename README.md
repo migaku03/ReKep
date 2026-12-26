@@ -35,9 +35,13 @@ COMMON="--config ./configs/config_widowxai.yaml --rekep_paper --path_collision_m
 
 - **目標の姿勢のソルバ**：物を運ぶときに手が大きく傾く問題を直すため、2026-12-26 に `--rekep_paper` へ論文（付録 A.8）の 2 点を足した。
   手の届きやすさのコストを「逆運動学の反復回数」から「残差」にし、手の向きの範囲を下向きの半球に限る。変更前に戻すときは
-  `--set subgoal_solver.paper.ik_residual_weight=0 --set subgoal_solver.paper.facing_down_bounds=false` を付ける。
+  `--set subgoal_solver.paper.ik_residual_weight=0 --set subgoal_solver.paper.facing_down_bounds=false
+  --set subgoal_solver.paper.resume_from_last=false` を付ける。
   この計算は numba で機械語にしている（式は同じで、約 4〜5 倍速い）。Python のままで動かすときは
   `--set subgoal_solver.paper.compiled=false` を付ける。初めて動かすときだけ、変換に数秒かかる。
+- 段の途中で目標の姿勢を計算し直すときは、必ずその段の前の答えから始める。以前は、前の答えが制約をわずかに
+  （0.0001 超）破ると 1 つ前の段の答えから始まり、運んでいる途中で目標が別の向きの解に切り替わることがあった
+  （ペンで 174°。どちらの向きで入れてもよいが、途中で切り替わると腕が振り回される）。
 - 1 回 3〜5 分、最大 8 分ほど（`timeout 480` を推奨）。
 - 毎回、最後にシミュレータを閉じるところで異常終了する（終了コード 139）。結果の判定の後なので問題ない。
 - **途中でシミュレータが `CUDA error 700` で落ちるとき**は、環境変数 `REKEP_GPU_DYNAMICS=0` を付けて物理を CPU で

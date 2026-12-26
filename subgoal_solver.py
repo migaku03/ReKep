@@ -71,6 +71,12 @@ def objective(opt_vars,
                           those poses either (12% at 90-120 deg from straight down, none beyond 120).
                           It rules out tilting past horizontal, e.g. pouring by more than 90 deg: for
                           such a task or another arm, revisit this and facing_down_weight together
+      resume_from_last    not a cost, read by solve: a re-solve starts from this stage's last solution, as
+                          in the paper (first solve global, later ones local from the previous one).
+                          The demo keeps a solution for that only if every constraint holds to 1e-4, so
+                          after a first solve that misses by a hair the re-solve started from the
+                          PREVIOUS stage's solution and could switch to another valid orientation
+                          in mid-motion (174 deg on the pen task, 2026-12-26). Off unless set
       compiled            not a cost: run the IK residual and the collision cost as numba machine code
                           instead of Python, about 5x faster. Same formulas and same values to
                           rounding; only used together with ik_residual_weight. Off unless set
@@ -389,7 +395,8 @@ class SubgoalSolver:
         # cache opt_result for future use if successful
         # the consistency cost's previous solution is cached under the same rule, so an
         # unreachable or constraint-violating solution never becomes the next solve's anchor
-        if opt_result.success:
+        # (resume_from_last: cached regardless, see objective -- the alternative is an older stage's)
+        if opt_result.success or (self.config.get('paper') or {}).get('resume_from_last'):
             self.last_opt_result = copy.deepcopy(opt_result)
             self.last_sol_homo = T.pose2mat([sol[:3], sol[3:]])  # for the consistency cost
         return sol, debug_dict
